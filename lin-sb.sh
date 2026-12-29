@@ -43,11 +43,15 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          read -rp "选模板 [1]: " tc; case "$tc" in 2) t=google;; *) t=standard;; esac
          read -rp "域名 (例: rb.hyggnas.ccwu.cc): " d
          bash "$0" --template "$t" --domain "$d";;
-      2) systemctl status lin-sb --no-pager 2>/dev/null || echo "未安装";;
+      2) echo "节点服务: $(systemctl is-active lin-sb 2>/dev/null)  订阅服务: $(systemctl is-active lin-sb-sub 2>/dev/null)"
+         ss -tlnp 2>/dev/null | grep -E ':(443|8443|2053|29897) ' | awk '{print "监听 TCP " $4}'
+         ss -ulnp 2>/dev/null | grep -E ':(443|8443) ' | awk '{print "监听 UDP " $4}'
+         /usr/local/bin/sing-box version 2>/dev/null | head -1;;
       3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
       4) read -rp "模板: " t; read -rp "域名: " d; read -rp "机器名: " n
          bash "$0" --template "$t" --domain "$d" --name "$n" --rotate;;
-      5) echo "改脚本内 SB_VERSION 与 SHA256 后重跑安装即可更新";;
+      5) echo "当前核心: $(/usr/local/bin/sing-box version 2>/dev/null | head -1)"
+         echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
       6) bash "$0" --uninstall;;
       7) . "$ROOT/creds.env" 2>/dev/null && ls "$ROOT/sub/$SUB_PATH/" 2>/dev/null \
            && echo "订阅路径: /$SUB_PATH/clmi.yaml 与 /$SUB_PATH/jhsub.txt（端口 29897，域名见安装参数）" \
@@ -62,8 +66,8 @@ run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $*"; else "$@"; fi; }
 # ---------- 卸载 ----------
 if [ "$UNINSTALL" = 1 ]; then
   log "卸载: 停服务、删 $ROOT 与 $BIN（防火墙规则按记录撤销）"
-  run systemctl disable --now lin-sb 2>/dev/null || true
-  run rm -f /etc/systemd/system/lin-sb.service
+  run systemctl disable --now lin-sb lin-sb-sub 2>/dev/null || true
+  run rm -f /etc/systemd/system/lin-sb.service /etc/systemd/system/lin-sb-sub.service
   run rm -rf "$ROOT" "$BIN"
   run systemctl daemon-reload 2>/dev/null || true
   log "卸载完成"
