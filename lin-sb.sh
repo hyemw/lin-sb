@@ -15,7 +15,7 @@ declare -A SB_SHA256=(
 )
 ROOT="${LIN_SB_ROOT:-/etc/lin-sb}"
 BIN="${LIN_SB_BIN:-/usr/local/bin/sing-box}"
-TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ARGO=0 ORIG_ARGC=$#
+TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ARGO=0 ARGO_FIXED=0 ORIG_ARGC=$#
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,6 +26,7 @@ while [ $# -gt 0 ]; do
     --rotate)   ROTATE=1; shift;;
     --uninstall) UNINSTALL=1; shift;;
     --argo) ARGO=1; shift;;
+    --argo-fixed) ARGO_FIXED=1; ARGO_HOST="$2"; ARGO_TOKEN="$3"; shift 3;;
     *) echo "未知参数: $1" >&2; exit 2;;
   esac
 done
@@ -67,7 +68,13 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          chmod 600 "$ROOT/relay.env"
          . "$ROOT/state.env"
          bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME";;
-      9) bash "$0" --argo;;
+      9) echo "Argo 隧道: 1) 临时隧道(trycloudflare，重启换域名)  2) 固定隧道(自己域名，永久不变)"
+         read -rp "选择 [1]: " ac
+         if [ "$ac" = 2 ]; then
+           read -rp "固定隧道域名 (例: argo.hyggnas.ccwu.cc): " ah
+           read -rsp "隧道 Token (Cloudflare Zero Trust 里建隧道后复制): " at; echo
+           bash "$0" --argo-fixed "$ah" "$at"
+         else bash "$0" --argo; fi;;
       7) if [ -f "$ROOT/state.env" ] && [ -f "$ROOT/creds.env" ]; then
            . "$ROOT/state.env"; . "$ROOT/creds.env"
            echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
@@ -133,6 +140,44 @@ EOF
   rm -f "$ROOT/links.tmp"
   log "Argo 节点已生成: $ARGO_DOMAIN:443 (VMess-WS-TLS)"
   log "提醒: 快速隧道域名重启会变，变了重选菜单 9 刷新链接"
+  exit 0
+fi
+
+# ---------- Argo 固定隧道（named tunnel，自己域名） ----------
+if [ "$ARGO_FIXED" = 1 ]; then
+  [ -f "$ROOT/state.env" ] || { echo "先安装再开 Argo" >&2; exit 1; }
+  [ -n "${ARGO_HOST:-}" ] && [ -n "${ARGO_TOKEN:-}" ] || { echo "缺固定隧道域名或 Token" >&2; exit 2; }
+  # shellcheck disable=SC1091
+  . "$ROOT/state.env"; . "$ROOT/creds.env"
+  if [ ! -x /usr/local/bin/cloudflared ]; then
+    arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+    curl -fsSL -o /usr/local/bin/cloudflared \
+      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
+    chmod +x /usr/local/bin/cloudflared
+  fi
+  umask 077
+  printf 'ARGO_TOKEN=%s\n' "$ARGO_TOKEN" > "$ROOT/argo-token.env"
+  cat > /etc/systemd/system/lin-sb-argo-fixed.service <<EOF
+[Unit]
+Description=lin-sb Argo fixed tunnel ($NAME)
+After=network.target lin-sb.service
+[Service]
+EnvironmentFile=$ROOT/argo-token.env
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 run --token \${ARGO_TOKEN}
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now lin-sb-argo-fixed
+  sleep 5
+  systemctl is-active --quiet lin-sb-argo-fixed || { echo "固定隧道未起来，看 journalctl -u lin-sb-argo-fixed" >&2; exit 1; }
+  echo "ARGO_FIXED_DOMAIN=$ARGO_HOST" > "$ROOT/argo-fixed.env"
+  vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_HOST\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_HOST\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_HOST\"}"
+  echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
+  log "Argo 固定节点已生成: $ARGO_HOST:443 (VMess-WS-TLS，域名永久不变)"
+  log "提醒: Cloudflare 隧道里把 $ARGO_HOST 的服务地址设为 http://localhost:2053"
   exit 0
 fi
 
