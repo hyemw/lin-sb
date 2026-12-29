@@ -326,7 +326,7 @@ gen_cert() {
   if [ -n "${CF_Token:-}" ] && [ "$DRY_RUN" = 0 ]; then
     log "用 Cloudflare DNS-01 签发证书: $DOMAIN"
     [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
-    "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-256 \
+    "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
            --reloadcmd "systemctl restart lin-sb lin-sb-sub" \
@@ -337,7 +337,7 @@ gen_cert() {
     # HTTP-01: 域名已解析到本机且 80 空闲时自动签正规证书，无需 token
     log "尝试 HTTP 验证签发证书: $DOMAIN"
     [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
-    if "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-256 \
+    if "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
            --reloadcmd "systemctl restart lin-sb lin-sb-sub"; then
