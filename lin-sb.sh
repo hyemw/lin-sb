@@ -39,8 +39,10 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
     echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  0) 退出"
     read -rp "选择: " choice
     case "$choice" in
-      1) read -rp "模板 google/standard [standard]: " t; t=${t:-standard}
-         read -rp "域名: " d; read -rp "机器名: " n
+      1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
+         read -rp "选模板 [1]: " tc; case "$tc" in 2) t=google;; *) t=standard;; esac
+         read -rp "域名 (例: rb.hyggnas.ccwu.cc): " d
+         read -rp "机器名 (例: JP-Aliyun-01): " n
          "$0" --template "$t" --domain "$d" --name "$n";;
       2) systemctl status lin-sb --no-pager 2>/dev/null || echo "未安装";;
       3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
@@ -69,7 +71,15 @@ if [ "$UNINSTALL" = 1 ]; then
   exit 0
 fi
 
-# ---------- 参数校验 ----------
+# ---------- 参数校验（缺参数且是终端时交互询问，带例子） ----------
+if [ -t 0 ]; then
+  if [ -z "$TEMPLATE" ]; then
+    echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
+    read -rp "选模板 [1]: " tc; case "$tc" in 2) TEMPLATE=google;; *) TEMPLATE=standard;; esac
+  fi
+  [ -n "$DOMAIN" ] || read -rp "域名 (例: rb.hyggnas.ccwu.cc): " DOMAIN
+  [ -n "$NAME" ] || read -rp "机器名 (例: JP-Aliyun-01): " NAME
+fi
 case "$TEMPLATE" in google|standard) ;; *) echo "--template 必须是 google 或 standard" >&2; exit 2;; esac
 [ -n "$DOMAIN" ] || { echo "缺 --domain" >&2; exit 2; }
 [ -n "$NAME" ] || NAME="$DOMAIN"
