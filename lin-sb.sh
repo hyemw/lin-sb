@@ -15,7 +15,7 @@ declare -A SB_SHA256=(
 )
 ROOT="${LIN_SB_ROOT:-/etc/lin-sb}"
 BIN="${LIN_SB_BIN:-/usr/local/bin/sing-box}"
-TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ORIG_ARGC=$#
+TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ARGO=0 ORIG_ARGC=$#
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -25,6 +25,7 @@ while [ $# -gt 0 ]; do
     --dry-run)  DRY_RUN=1; shift;;
     --rotate)   ROTATE=1; shift;;
     --uninstall) UNINSTALL=1; shift;;
+    --argo) ARGO=1; shift;;
     *) echo "未知参数: $1" >&2; exit 2;;
   esac
 done
@@ -36,7 +37,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
   while true; do
     echo "=== lin-sb 菜单 ==="
     echo "1) 一键安装（选模板/域名/机器名）  2) 查看状态  3) 查看节点链接"
-    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  0) 退出"
+    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  8) 添加中转出口  9) 开启Argo隧道  0) 退出"
     read -rp "选择: " choice
     case "$choice" in
       1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
@@ -53,6 +54,20 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       5) echo "当前核心: $(/usr/local/bin/sing-box version 2>/dev/null | head -1)"
          echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
       6) bash "$0" --uninstall;;
+      8) echo "添加中转出口（例: 美国 VPS 作为最后出口，本机作中转）"
+         read -rp "出口域名 (例: g.hyggnas.ccwu.cc): " ed
+         read -rp "出口端口 [443]: " ep; ep=${ep:-443}
+         read -rp "出口 UUID: " eu
+         read -rp "出口 Reality 公钥: " ek
+         read -rp "出口 Short ID: " es
+         read -rp "出口 SNI [www.microsoft.com]: " en; en=${en:-www.microsoft.com}
+         mkdir -p "$ROOT"
+         printf 'EXIT_DOMAIN=%s\nEXIT_PORT=%s\nEXIT_UUID=%s\nEXIT_PUB=%s\nEXIT_SID=%s\nEXIT_SNI=%s\n' \
+           "$ed" "$ep" "$eu" "$ek" "$es" "$en" > "$ROOT/relay.env"
+         chmod 600 "$ROOT/relay.env"
+         . "$ROOT/state.env"
+         bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME";;
+      9) bash "$0" --argo;;
       7) if [ -f "$ROOT/state.env" ] && [ -f "$ROOT/creds.env" ]; then
            . "$ROOT/state.env"; . "$ROOT/creds.env"
            echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
@@ -73,6 +88,51 @@ if [ "$UNINSTALL" = 1 ]; then
   run rm -rf "$ROOT" "$BIN"
   run systemctl daemon-reload 2>/dev/null || true
   log "卸载完成"
+  exit 0
+fi
+
+# ---------- Argo 隧道（VMess-WS 经 Cloudflare 隧道出站） ----------
+if [ "$ARGO" = 1 ]; then
+  [ -f "$ROOT/state.env" ] || { echo "先安装再开 Argo" >&2; exit 1; }
+  # shellcheck disable=SC1091
+  . "$ROOT/state.env"; . "$ROOT/creds.env"
+  if [ ! -x /usr/local/bin/cloudflared ]; then
+    arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; esac
+    curl -fsSL -o /usr/local/bin/cloudflared \
+      "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
+    chmod +x /usr/local/bin/cloudflared
+  fi
+  cat > /etc/systemd/system/lin-sb-argo.service <<EOF
+[Unit]
+Description=lin-sb Argo tunnel ($NAME)
+After=network.target lin-sb.service
+[Service]
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 --url http://localhost:2053
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now lin-sb-argo
+  log "Argo 隧道启动中，等隧道域名..."
+  ARGO_DOMAIN=""
+  for i in $(seq 1 30); do
+    ARGO_DOMAIN=$(journalctl -u lin-sb-argo --no-pager -n 50 2>/dev/null \
+      | grep -oE '[a-z0-9-]+\.trycloudflare\.com' | tail -1)
+    [ -n "$ARGO_DOMAIN" ] && break
+    sleep 2
+  done
+  [ -n "$ARGO_DOMAIN" ] || { echo "Argo 域名没拿到，看 journalctl -u lin-sb-argo" >&2; exit 1; }
+  echo "ARGO_DOMAIN=$ARGO_DOMAIN" > "$ROOT/argo.env"
+  vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
+  grep -v "VMess-Argo" "$ROOT/links.txt" > "$ROOT/links.tmp" 2>/dev/null || true
+  # links.txt 无名字段，按 vmess 隧道域名去重: 简单追加前删旧 argo 行
+  grep -v "trycloudflare" "$ROOT/links.tmp" > "$ROOT/links.txt" 2>/dev/null || true
+  echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
+  rm -f "$ROOT/links.tmp"
+  log "Argo 节点已生成: $ARGO_DOMAIN:443 (VMess-WS-TLS)"
+  log "提醒: 快速隧道域名重启会变，变了重选菜单 9 刷新链接"
   exit 0
 fi
 
@@ -162,6 +222,15 @@ gen_config() {
     vmess_in=",{\"type\":\"vmess\",\"tag\":\"vmess-ws\",\"listen\":\"::\",\"listen_port\":$P_VMESS,\"users\":[{\"uuid\":\"$UUID\"}],\"transport\":{\"type\":\"ws\",\"path\":\"/ws\"}}"
     argo_note="standard 模板含 VMess-WS，Argo 隧道单独由 cloudflared 出站接入"
   fi
+  local relay_in="" relay_out="" relay_route=""
+  if [ -f "$ROOT/relay.env" ]; then
+    # shellcheck disable=SC1091
+    . "$ROOT/relay.env"
+    relay_in=",{\"type\":\"vless\",\"tag\":\"relay-in\",\"listen\":\"::\",\"listen_port\":8444,\"users\":[{\"uuid\":\"$UUID\",\"flow\":\"xtls-rprx-vision\"}],\"tls\":{\"enabled\":true,\"server_name\":\"www.microsoft.com\",\"reality\":{\"enabled\":true,\"handshake\":{\"server\":\"www.microsoft.com\",\"server_port\":443},\"private_key\":\"$REALITY_PRIV\",\"short_id\":[\"$SHORT_ID\"]}}}"
+    relay_out=",{\"type\":\"vless\",\"tag\":\"relay-out\",\"server\":\"$EXIT_DOMAIN\",\"server_port\":$EXIT_PORT,\"uuid\":\"$EXIT_UUID\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"$EXIT_SNI\",\"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"},\"reality\":{\"enabled\":true,\"public_key\":\"$EXIT_PUB\",\"short_id\":\"$EXIT_SID\"}}}"
+    relay_route="{\"inbound\":[\"relay-in\"],\"outbound\":\"relay-out\"},"
+    log "中转已启用: 本机:8444 -> $EXIT_DOMAIN:$EXIT_PORT"
+  fi
   cat > "$ROOT/config.json" <<EOF
 {
   "log": {"level": "info", "timestamp": true},
@@ -185,9 +254,10 @@ gen_config() {
      "tls": {"enabled": true, "server_name": "$DOMAIN",
              "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}}
     $vmess_in
+    $relay_in
   ],
-  "outbounds": [{"type": "direct", "tag": "direct"}],
-  "route": {"final": "direct", "auto_detect_interface": true}
+  "outbounds": [{"type": "direct", "tag": "direct"} $relay_out],
+  "route": {"rules": [$relay_route {"outbound": "direct"}], "final": "direct", "auto_detect_interface": true}
 }
 EOF
   if ! "$BIN" check -c "$ROOT/config.json"; then
@@ -201,7 +271,7 @@ EOF
 # ---------- 防火墙（只加模板端口，不清规则） ----------
 firewall() {
   local rules=(
-    "-p tcp --dport $P_REALITY" "-p tcp --dport $P_ANYTLS" "-p tcp --dport $P_VMESS"
+    "-p tcp --dport $P_REALITY" "-p tcp --dport $P_ANYTLS" "-p tcp --dport $P_VMESS" "-p tcp --dport 8444"
     "-p tcp --dport $P_SUB" "-p udp --dport $P_HY2" "-p udp --dport $P_TUIC"
     "-p udp --dport $HOP_HY2" "-p udp --dport $HOP_TUIC"
   )
@@ -240,7 +310,8 @@ LimitNOFILE=1048576
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now lin-sb
+  systemctl enable lin-sb
+  systemctl restart lin-sb
   sleep 2
   systemctl is-active --quiet lin-sb || { echo "服务未起来，最近日志:" >&2; journalctl -u lin-sb --no-pager -n 15 >&2; exit 1; }
   log "服务运行中"
@@ -261,6 +332,9 @@ EOF
   if [ "$TEMPLATE" = standard ]; then
     local vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMessWS\",\"add\":\"$DOMAIN\",\"port\":\"$P_VMESS\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$DOMAIN\",\"path\":\"/ws\",\"tls\":\"\"}"
     echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
+  fi
+  if [ -f "$ROOT/relay.env" ]; then
+    echo "vless://$UUID@$DOMAIN:8444?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Relay-US" >> "$ROOT/links.txt"
   fi
   chmod 600 "$ROOT/links.txt"
   log "节点链接已写入 $ROOT/links.txt"
@@ -307,7 +381,8 @@ RestartSec=3
 WantedBy=multi-user.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now lin-sb-sub
+  systemctl enable lin-sb-sub
+  systemctl restart lin-sb-sub
   sleep 1
   systemctl is-active --quiet lin-sb-sub || { echo "订阅服务未起来" >&2; exit 1; }
   log "单机订阅链接:"
