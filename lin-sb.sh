@@ -333,10 +333,53 @@ gen_cert() {
       && { log "证书签发完成，自动续期已挂"; return; }
     log "证书签发失败，降级自签"
   fi
-  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 无证书则自签兜底"; return; fi
+  if [ "$DRY_RUN" = 0 ]; then
+    # HTTP-01: 域名已解析到本机且 80 空闲时自动签正规证书，无需 token
+    log "尝试 HTTP 验证签发证书: $DOMAIN"
+    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
+    if "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-256 \
+      && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
+           --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
+           --reloadcmd "systemctl restart lin-sb lin-sb-sub"; then
+      log "证书签发完成（HTTP 验证），自动续期已挂"; return
+    fi
+    log "HTTP 签发失败（域名未解析到本机或 80 被占），降级自签"
+  fi
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 无证书则 HTTP签发/自签兜底"; return; fi
   openssl req -x509 -newkey rsa:2048 -keyout "$ROOT/key.pem" -out "$ROOT/cert.pem" \
     -days 365 -nodes -subj "/CN=$DOMAIN" 2>/dev/null
   log "警告: 自签证书，客户端需 skip-cert-verify；正式机器请给域名+CF_Token 签正规证书"
+}
+
+# ---------- Cloudflare 配合提醒（域名解析是部署前提） ----------
+cf_remind() {
+  local pub_ip resolved
+  pub_ip=$(curl -s4m5 icanhazip.com || echo "未知")
+  resolved=$(getent hosts "$DOMAIN" | awk '{print $1}' | head -1)
+  echo "=== Cloudflare 检查 ==="
+  echo "本机公网 IP: $pub_ip"
+  echo "域名 $DOMAIN 当前解析: ${resolved:-无解析}"
+  if [ "$resolved" = "$pub_ip" ]; then
+    log "解析已指向本机。提醒: 该记录必须是灰云(仅DNS)，不能开橙云代理，否则节点不通"
+    return
+  fi
+  echo "提醒: 域名还没解析到本机，这样装完证书签不下、节点指不到机器。"
+  echo "请在 Cloudflare 给 $DOMAIN 建 A 记录 -> $pub_ip，代理状态选灰云(仅DNS)。"
+  if [ -t 0 ]; then
+    read -rsp "贴 Cloudflare API token 可自动建记录（直接回车跳过，手动建）: " CF_Token; echo
+    if [ -n "${CF_Token:-}" ]; then
+      local zone="${DOMAIN#*.}" zid
+      zid=$(curl -s -H "Authorization: Bearer $CF_Token" "https://api.cloudflare.com/client/v4/zones?name=$zone" \
+        | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4)
+      if [ -n "$zid" ]; then
+        curl -s -X POST -H "Authorization: Bearer $CF_Token" -H "Content-Type: application/json" \
+          "https://api.cloudflare.com/client/v4/zones/$zid/dns_records" \
+          --data "{\"type\":\"A\",\"name\":\"$DOMAIN\",\"content\":\"$pub_ip\",\"proxied\":false,\"ttl\":120}" \
+          | grep -q '"success":true' && log "A 记录已建（灰云），等解析生效" || log "建记录失败，请手动建"
+      else log "找不到域名区 $zone，请手动建记录"; fi
+    fi
+    read -rp "解析建好后回车继续（Ctrl+C 退出）: " _
+  fi
 }
 
 # sb 快捷命令先装，任何一步失败菜单都在
@@ -344,6 +387,7 @@ if [ "$DRY_RUN" = 0 ] && [ -w /usr/local/bin ]; then
   printf '#!/bin/sh\nexec bash %s "$@"\n' "$(readlink -f "$0")" > /usr/local/bin/sb
   chmod +x /usr/local/bin/sb
 fi
+cf_remind
 install_core
 gen_creds
 gen_cert
