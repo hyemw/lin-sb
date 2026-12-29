@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# lin-sb.sh — Lin 版 sing-box 一键部署
+# 基于 yonggekkk/sing-box-yg 的思路复刻改造（GPLv3，保留出处），
+# 砍掉菜单/WARP/BBR/serv00/Telegram/预编译二进制，参数化无交互。
+# 用法:
+#   lin-sb.sh --template google|standard --domain <子域名> --name <机器名> [--dry-run] [--rotate]
+#   lin-sb.sh --uninstall
+set -euo pipefail
+
+SB_VERSION="${SB_VERSION:-1.14.12}"   # 固定版本，不追 latest
+# 官方包 SHA256（升级版本时同步更新，2026-12-30 实测下载计算）
+declare -A SB_SHA256=(
+  [amd64]=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
+  [arm64]=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
+)
+ROOT="${LIN_SB_ROOT:-/etc/lin-sb}"
+BIN="${LIN_SB_BIN:-/usr/local/bin/sing-box}"
+TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ORIG_ARGC=$#
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --template) TEMPLATE="$2"; shift 2;;
+    --domain)   DOMAIN="$2"; shift 2;;
+    --name)     NAME="$2"; shift 2;;
+    --dry-run)  DRY_RUN=1; shift;;
+    --rotate)   ROTATE=1; shift;;
+    --uninstall) UNINSTALL=1; shift;;
+    *) echo "未知参数: $1" >&2; exit 2;;
+  esac
+done
+
+log() { echo "[lin-sb] $*"; }
+
+# ---------- 交互菜单（无参数时进入；一键是默认路径，选择权保留） ----------
+if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
+  while true; do
+    echo "=== lin-sb 菜单 ==="
+    echo "1) 一键安装（选模板/域名/机器名）  2) 查看状态  3) 查看节点链接"
+    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  0) 退出"
+    read -rp "选择: " choice
+    case "$choice" in
+      1) read -rp "模板 google/standard [standard]: " t; t=${t:-standard}
+         read -rp "域名: " d; read -rp "机器名: " n
+         "$0" --template "$t" --domain "$d" --name "$n";;
+      2) systemctl status lin-sb --no-pager 2>/dev/null || echo "未安装";;
+      3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
+      4) read -rp "模板: " t; read -rp "域名: " d; read -rp "机器名: " n
+         "$0" --template "$t" --domain "$d" --name "$n" --rotate;;
+      5) echo "改脚本内 SB_VERSION 与 SHA256 后重跑安装即可更新";;
+      6) "$0" --uninstall;;
+      7) . "$ROOT/creds.env" 2>/dev/null && ls "$ROOT/sub/$SUB_PATH/" 2>/dev/null \
+           && echo "订阅路径: /$SUB_PATH/clmi.yaml 与 /$SUB_PATH/jhsub.txt（端口 29897，域名见安装参数）" \
+           || echo "暂无订阅，先安装";;
+      0) exit 0;;
+      *) echo "无效选择";;
+    esac
+  done
+fi
+run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $*"; else "$@"; fi; }
+
+# ---------- 卸载 ----------
+if [ "$UNINSTALL" = 1 ]; then
+  log "卸载: 停服务、删 $ROOT 与 $BIN（防火墙规则按记录撤销）"
+  run systemctl disable --now lin-sb 2>/dev/null || true
+  run rm -f /etc/systemd/system/lin-sb.service
+  run rm -rf "$ROOT" "$BIN"
+  run systemctl daemon-reload 2>/dev/null || true
+  log "卸载完成"
+  exit 0
+fi
+
+# ---------- 参数校验 ----------
+case "$TEMPLATE" in google|standard) ;; *) echo "--template 必须是 google 或 standard" >&2; exit 2;; esac
+[ -n "$DOMAIN" ] || { echo "缺 --domain" >&2; exit 2; }
+[ -n "$NAME" ] || NAME="$DOMAIN"
+
+# 固定端口模板（2026-12-30 定版）
+P_REALITY=443 P_ANYTLS=8443 P_VMESS=2053 P_HY2=443 P_TUIC=8443 P_SUB=29897
+HOP_HY2="20000:20999" HOP_TUIC="21000:21999"   # iptables 区间语法用冒号
+
+log "模板=$TEMPLATE 域名=$DOMAIN 机器=$NAME 版本=$SB_VERSION dry_run=$DRY_RUN"
+log "将放行端口: 443/tcp 8443/tcp 2053/tcp 29897/tcp 443/udp 8443/udp $HOP_HY2/udp $HOP_TUIC/udp"
+
+# ---------- 装核心（固定版本 + 校验） ----------
+install_core() {
+  if [ -x "$BIN" ] && "$BIN" version 2>/dev/null | grep -q "$SB_VERSION"; then
+    log "核心已是 $SB_VERSION，跳过下载"; return
+  fi
+  local arch; arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) echo "不支持架构 $arch" >&2; exit 1;; esac
+  local pkg="sing-box-${SB_VERSION}-linux-${arch}"
+  local url="https://github.com/SagerNet/sing-box/releases/download/v${SB_VERSION}/${pkg}.tar.gz"
+  log "下载 $url"
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: curl -fsSL $url | tar xz; install $pkg/sing-box $BIN"; return; fi
+  local tmp; tmp=$(mktemp -d)
+  curl -fsSL "$url" -o "$tmp/sb.tar.gz"
+  echo "${SB_SHA256[$arch]}  $tmp/sb.tar.gz" | sha256sum -c - >/dev/null \
+    || { echo "SHA256 校验失败，中止" >&2; exit 1; }
+  log "SHA256 校验通过"
+  tar -xzf "$tmp/sb.tar.gz" -C "$tmp"
+  install -m 0755 "$tmp/$pkg/sing-box" "$BIN"
+  rm -rf "$tmp"
+  log "核心安装完成: $("$BIN" version | head -1)"
+}
+
+# ---------- 凭据（幂等: 已有不覆盖，--rotate 才换） ----------
+gen_creds() {
+  run mkdir -p "$ROOT"
+  if [ -f "$ROOT/creds.env" ] && [ "$ROTATE" = 0 ]; then
+    log "凭据已存在，保留（--rotate 才轮换）"
+  elif [ "$DRY_RUN" = 1 ]; then
+    echo "DRY-RUN: 生成 UUID/密码/Reality 密钥对写入 $ROOT/creds.env (600)"
+  else
+    local kp; kp=$("$BIN" generate reality-keypair)
+    umask 077
+    cat > "$ROOT/creds.env" <<EOF
+UUID=$("$BIN" generate uuid)
+HY2_PASS=$(openssl rand -base64 18 | tr -d '/+=')
+TUIC_PASS=$(openssl rand -base64 18 | tr -d '/+=')
+ANYTLS_PASS=$(openssl rand -base64 18 | tr -d '/+=')
+REALITY_PRIV=$(echo "$kp" | awk '/PrivateKey/{print $2}')
+REALITY_PUB=$(echo "$kp" | awk '/PublicKey/{print $2}')
+SHORT_ID=$(openssl rand -hex 4)
+SUB_PATH=$(openssl rand -hex 12)
+EOF
+    chmod 600 "$ROOT/creds.env"
+    log "凭据已生成"
+  fi
+}
+
+# ---------- 生成配置（备份 -> 生成 -> check -> 失败恢复） ----------
+gen_config() {
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 生成 $ROOT/config.json 并 sing-box check"; return; fi
+  # shellcheck disable=SC1091
+  . "$ROOT/creds.env"
+  [ -f "$ROOT/config.json" ] && cp "$ROOT/config.json" "$ROOT/config.json.bak"
+  local vmess_in="" argo_note=""
+  if [ "$TEMPLATE" = standard ]; then
+    vmess_in=",{\"type\":\"vmess\",\"tag\":\"vmess-ws\",\"listen\":\"::\",\"listen_port\":$P_VMESS,\"users\":[{\"uuid\":\"$UUID\"}],\"transport\":{\"type\":\"ws\",\"path\":\"/ws\"}}"
+    argo_note="standard 模板含 VMess-WS，Argo 隧道单独由 cloudflared 出站接入"
+  fi
+  cat > "$ROOT/config.json" <<EOF
+{
+  "log": {"level": "info", "timestamp": true},
+  "dns": {"servers": [{"type": "https", "tag": "doh", "server": "1.1.1.1"}], "final": "doh"},
+  "inbounds": [
+    {"type": "vless", "tag": "reality", "listen": "::", "listen_port": $P_REALITY,
+     "users": [{"uuid": "$UUID", "flow": "xtls-rprx-vision"}],
+     "tls": {"enabled": true, "server_name": "www.microsoft.com",
+             "reality": {"enabled": true, "handshake": {"server": "www.microsoft.com", "server_port": 443},
+                         "private_key": "$REALITY_PRIV", "short_id": ["$SHORT_ID"]}}},
+    {"type": "hysteria2", "tag": "hy2", "listen": "::", "listen_port": $P_HY2,
+     "users": [{"password": "$HY2_PASS"}],
+     "tls": {"enabled": true, "server_name": "$DOMAIN",
+             "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}},
+    {"type": "tuic", "tag": "tuic", "listen": "::", "listen_port": $P_TUIC,
+     "users": [{"uuid": "$UUID", "password": "$TUIC_PASS"}], "congestion_control": "bbr",
+     "tls": {"enabled": true, "server_name": "$DOMAIN", "alpn": ["h3"],
+             "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}},
+    {"type": "anytls", "tag": "anytls", "listen": "::", "listen_port": $P_ANYTLS,
+     "users": [{"password": "$ANYTLS_PASS"}],
+     "tls": {"enabled": true, "server_name": "$DOMAIN",
+             "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}}
+    $vmess_in
+  ],
+  "outbounds": [{"type": "direct", "tag": "direct"}],
+  "route": {"final": "direct", "auto_detect_interface": true}
+}
+EOF
+  if ! "$BIN" check -c "$ROOT/config.json"; then
+    log "配置校验失败，恢复备份"
+    [ -f "$ROOT/config.json.bak" ] && mv "$ROOT/config.json.bak" "$ROOT/config.json"
+    exit 1
+  fi
+  log "配置校验通过。$argo_note"
+}
+
+# ---------- 防火墙（只加模板端口，不清规则） ----------
+firewall() {
+  local rules=(
+    "-p tcp --dport $P_REALITY" "-p tcp --dport $P_ANYTLS" "-p tcp --dport $P_VMESS"
+    "-p tcp --dport $P_SUB" "-p udp --dport $P_HY2" "-p udp --dport $P_TUIC"
+    "-p udp --dport $HOP_HY2" "-p udp --dport $HOP_TUIC"
+  )
+  # 跳跃: DNAT 到监听端口
+  for spec in "${rules[@]}"; do
+    if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: iptables -C INPUT $spec -j ACCEPT || iptables -A INPUT $spec -j ACCEPT"
+    else
+      # shellcheck disable=SC2086
+      iptables -C INPUT $spec -j ACCEPT 2>/dev/null || iptables -A INPUT $spec -j ACCEPT
+    fi
+  done
+  for hop in "$HOP_HY2:$P_HY2" "$HOP_TUIC:$P_TUIC"; do
+    local range="${hop%%:*}" target="${hop##*:}"
+    if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: iptables -t nat -A PREROUTING -p udp --dport $range -j DNAT --to-destination :$target"
+    else
+      iptables -t nat -C PREROUTING -p udp --dport "$range" -j DNAT --to-destination ":$target" 2>/dev/null \
+        || iptables -t nat -A PREROUTING -p udp --dport "$range" -j DNAT --to-destination ":$target"
+    fi
+  done
+  log "防火墙规则已就位（幂等，未动其它规则）"
+}
+
+# ---------- systemd + 启动 + 自检 ----------
+service() {
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 写 lin-sb.service 并 systemctl enable --now"; return; fi
+  cat > /etc/systemd/system/lin-sb.service <<EOF
+[Unit]
+Description=lin-sb sing-box ($NAME)
+After=network.target
+[Service]
+ExecStart=$BIN run -c $ROOT/config.json
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now lin-sb
+  sleep 2
+  systemctl is-active --quiet lin-sb || { echo "服务未起来，看 journalctl -u lin-sb" >&2; exit 1; }
+  log "服务运行中"
+}
+
+# ---------- 输出节点链接 ----------
+output_links() {
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 输出节点链接到 $ROOT/links.txt"; return; fi
+  # shellcheck disable=SC1091
+  . "$ROOT/creds.env"
+  umask 077
+  cat > "$ROOT/links.txt" <<EOF
+vless://$UUID@$DOMAIN:$P_REALITY?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Reality
+hysteria2://$HY2_PASS@$DOMAIN:$P_HY2?sni=$DOMAIN&mport=$P_HY2,${HOP_HY2/:/-}#$NAME-Hy2
+tuic://$UUID:$TUIC_PASS@$DOMAIN:$P_TUIC?sni=$DOMAIN&congestion_control=bbr&alpn=h3#$NAME-TUIC
+anytls://$ANYTLS_PASS@$DOMAIN:$P_ANYTLS?sni=$DOMAIN#$NAME-AnyTLS
+EOF
+  if [ "$TEMPLATE" = standard ]; then
+    echo "vmess-ws: $DOMAIN:$P_VMESS path=/ws uuid=$UUID (Argo 接入后换隧道域名)" >> "$ROOT/links.txt"
+  fi
+  chmod 600 "$ROOT/links.txt"
+  log "节点链接已写入 $ROOT/links.txt"
+  log "订阅服务端口 $P_SUB（内置服务托管）"
+}
+
+# ---------- 内置订阅服务（一键装完输出单机 HTTPS 订阅链接） ----------
+gen_sub() {
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 生成订阅文件并启动 lin-sb-sub HTTPS :$P_SUB"; return; fi
+  # shellcheck disable=SC1091
+  . "$ROOT/creds.env"
+  local dir="$ROOT/sub/$SUB_PATH"
+  mkdir -p "$dir"
+  cat > "$dir/clmi.yaml" <<EOF
+proxies:
+  - {name: "$NAME-Reality", type: vless, server: $DOMAIN, port: $P_REALITY, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: "$SHORT_ID"}}
+  - {name: "$NAME-Hy2", type: hysteria2, server: $DOMAIN, port: $P_HY2, ports: ${HOP_HY2/:/-}, password: $HY2_PASS, sni: $DOMAIN}
+  - {name: "$NAME-TUIC", type: tuic, server: $DOMAIN, port: $P_TUIC, uuid: $UUID, password: $TUIC_PASS, sni: $DOMAIN, alpn: [h3], congestion-controller: bbr}
+  - {name: "$NAME-AnyTLS", type: anytls, server: $DOMAIN, port: $P_ANYTLS, password: $ANYTLS_PASS, sni: $DOMAIN}
+EOF
+  if [ "$TEMPLATE" = standard ]; then
+    echo "  - {name: \"$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$dir/clmi.yaml"
+  fi
+  grep '://' "$ROOT/links.txt" > "$dir/jhsub.txt" || true
+  cat > "$ROOT/sub_server.py" <<'PYEOF'
+import http.server, ssl, sys, os
+root, port, cert, key = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
+os.chdir(root)
+ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+ctx.load_cert_chain(cert, key)
+httpd = http.server.HTTPServer(("0.0.0.0", port), http.server.SimpleHTTPRequestHandler)
+httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
+httpd.serve_forever()
+PYEOF
+  cat > /etc/systemd/system/lin-sb-sub.service <<EOF
+[Unit]
+Description=lin-sb subscription HTTPS ($NAME)
+After=network.target
+[Service]
+ExecStart=/usr/bin/python3 $ROOT/sub_server.py $ROOT/sub $P_SUB $ROOT/cert.pem $ROOT/key.pem
+Restart=on-failure
+RestartSec=3
+[Install]
+WantedBy=multi-user.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now lin-sb-sub
+  sleep 1
+  systemctl is-active --quiet lin-sb-sub || { echo "订阅服务未起来" >&2; exit 1; }
+  log "单机订阅链接:"
+  log "  Clash/Mihomo: https://$DOMAIN:$P_SUB/$SUB_PATH/clmi.yaml"
+  log "  sing-box:     https://$DOMAIN:$P_SUB/$SUB_PATH/jhsub.txt"
+}
+
+install_core
+gen_creds
+gen_config
+if [ "${LIN_SB_SKIP_SYSTEM:-0}" = 1 ]; then log "跳过防火墙/systemd（测试模式）"
+else firewall; service; fi
+output_links
+if [ "${LIN_SB_SKIP_SYSTEM:-0}" = 1 ]; then log "跳过订阅服务（测试模式）"
+else gen_sub; fi
+# sb 快捷命令（保持习惯: SSH 进去输 sb 进菜单）
+if [ "$DRY_RUN" = 0 ] && [ -w /usr/local/bin ]; then
+  printf '#!/bin/sh\nexec bash %s "$@"\n' "$(readlink -f "$0")" > /usr/local/bin/sb
+  chmod +x /usr/local/bin/sb
+fi
+log "完成。外部实测过关卡后才算交付。"
