@@ -55,17 +55,26 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       5) echo "当前核心: $(/usr/local/bin/sing-box version 2>/dev/null | head -1)"
          echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
       6) bash "$0" --uninstall;;
-      8) echo "添加中转出口（例: 美国 VPS 作为最后出口，本机作中转）"
-         read -rp "出口域名 (例: g.hyggnas.ccwu.cc): " ed
-         read -rp "出口端口 [443]: " ep; ep=${ep:-443}
-         read -rp "出口 UUID: " eu
-         read -rp "出口 Reality 公钥: " ek
-         read -rp "出口 Short ID: " es
-         read -rp "出口 SNI [www.microsoft.com]: " en; en=${en:-www.microsoft.com}
+      8) echo "添加中转出口（本机作中转，美国 VPS 作最后出口）"
+         read -rp "出口 IP (例: 35.212.239.243): " eip
          mkdir -p "$ROOT"
-         printf 'EXIT_DOMAIN=%s\nEXIT_PORT=%s\nEXIT_UUID=%s\nEXIT_PUB=%s\nEXIT_SID=%s\nEXIT_SNI=%s\n' \
-           "$ed" "$ep" "$eu" "$ek" "$es" "$en" > "$ROOT/relay.env"
-         chmod 600 "$ROOT/relay.env"
+         if [ -f "$ROOT/relay.env" ] && grep -q "EXIT_IP=$eip" "$ROOT/relay.env"; then
+           echo "该出口参数已存，直接启用"
+         else
+           echo "首次添加该出口，把出口机器的 Reality 节点链接整条粘贴进来（sb 菜单 3 里第一条）:"
+           read -rp "vless://... : " link
+           eu=$(echo "$link" | sed -E 's|vless://([^@]+)@.*|\1|')
+           ed=$(echo "$link" | sed -E 's|vless://[^@]+@([^:]+):.*|\1|')
+           ep=$(echo "$link" | sed -E 's|vless://[^@]+@[^:]+:([0-9]+).*|\1|')
+           ek=$(echo "$link" | sed -nE 's|.*[?&]pbk=([^&]+).*|\1|p')
+           es=$(echo "$link" | sed -nE 's|.*[?&]sid=([^&]+).*|\1|p')
+           en=$(echo "$link" | sed -nE 's|.*[?&]sni=([^&]+).*|\1|p'); en=${en:-www.microsoft.com}
+           if [ -z "$eu" ] || [ -z "$ek" ]; then echo "链接解析失败，检查粘贴是否完整"; continue; fi
+           printf 'EXIT_IP=%s\nEXIT_DOMAIN=%s\nEXIT_PORT=%s\nEXIT_UUID=%s\nEXIT_PUB=%s\nEXIT_SID=%s\nEXIT_SNI=%s\n' \
+             "$eip" "$ed" "$ep" "$eu" "$ek" "$es" "$en" > "$ROOT/relay.env"
+           chmod 600 "$ROOT/relay.env"
+           echo "出口参数已解析保存: $ed:$ep"
+         fi
          . "$ROOT/state.env"
          bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME";;
       9) echo "Argo 隧道: 1) 临时隧道(trycloudflare，重启换域名)  2) 固定隧道(自己域名，永久不变)"
@@ -380,6 +389,16 @@ EOF
   fi
   if [ -f "$ROOT/relay.env" ]; then
     echo "vless://$UUID@$DOMAIN:8444?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Relay-US" >> "$ROOT/links.txt"
+  fi
+  if [ -f "$ROOT/argo.env" ]; then
+    . "$ROOT/argo.env"
+    vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
+    echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
+  fi
+  if [ -f "$ROOT/argo-fixed.env" ]; then
+    . "$ROOT/argo-fixed.env"
+    vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_FIXED_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_FIXED_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_FIXED_DOMAIN\"}"
+    echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
   chmod 600 "$ROOT/links.txt"
   log "节点链接已写入 $ROOT/links.txt"
