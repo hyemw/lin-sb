@@ -218,7 +218,7 @@ EOF
   systemctl daemon-reload
   systemctl enable --now lin-sb
   sleep 2
-  systemctl is-active --quiet lin-sb || { echo "服务未起来，看 journalctl -u lin-sb" >&2; exit 1; }
+  systemctl is-active --quiet lin-sb || { echo "服务未起来，最近日志:" >&2; journalctl -u lin-sb --no-pager -n 15 >&2; exit 1; }
   log "服务运行中"
 }
 
@@ -290,8 +290,45 @@ EOF
   log "  sing-box:     https://$DOMAIN:$P_SUB/$SUB_PATH/jhsub.txt"
 }
 
+# ---------- 证书自动处理（通用: 已有证书复用 -> acme签发 -> 自签兜底） ----------
+gen_cert() {
+  run mkdir -p "$ROOT"
+  if [ -f "$ROOT/cert.pem" ] && [ -f "$ROOT/key.pem" ]; then log "证书已就位，复用"; return; fi
+  local cand
+  for cand in "$HOME/.acme.sh/${DOMAIN}_ecc" "/root/.acme.sh/${DOMAIN}_ecc" "$HOME/.acme.sh/$DOMAIN" "/root/ygkkkca"; do
+    if [ -f "$cand/fullchain.cer" ] && [ -f "$cand/$DOMAIN.key" ]; then
+      run cp "$cand/fullchain.cer" "$ROOT/cert.pem"; run cp "$cand/$DOMAIN.key" "$ROOT/key.pem"
+      log "复用已有证书: $cand"; return
+    fi
+    if [ -f "$cand/cert.crt" ] && [ -f "$cand/private.key" ]; then
+      run cp "$cand/cert.crt" "$ROOT/cert.pem"; run cp "$cand/private.key" "$ROOT/key.pem"
+      log "复用已有证书: $cand"; return
+    fi
+  done
+  if [ -n "${CF_Token:-}" ] && [ "$DRY_RUN" = 0 ]; then
+    log "用 Cloudflare DNS-01 签发证书: $DOMAIN"
+    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
+    "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-256 \
+      && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
+           --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
+           --reloadcmd "systemctl restart lin-sb lin-sb-sub" \
+      && { log "证书签发完成，自动续期已挂"; return; }
+    log "证书签发失败，降级自签"
+  fi
+  if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 无证书则自签兜底"; return; fi
+  openssl req -x509 -newkey rsa:2048 -keyout "$ROOT/key.pem" -out "$ROOT/cert.pem" \
+    -days 365 -nodes -subj "/CN=$DOMAIN" 2>/dev/null
+  log "警告: 自签证书，客户端需 skip-cert-verify；正式机器请给域名+CF_Token 签正规证书"
+}
+
+# sb 快捷命令先装，任何一步失败菜单都在
+if [ "$DRY_RUN" = 0 ] && [ -w /usr/local/bin ]; then
+  printf '#!/bin/sh\nexec bash %s "$@"\n' "$(readlink -f "$0")" > /usr/local/bin/sb
+  chmod +x /usr/local/bin/sb
+fi
 install_core
 gen_creds
+gen_cert
 gen_config
 if [ "${LIN_SB_SKIP_SYSTEM:-0}" = 1 ]; then log "跳过防火墙/systemd（测试模式）"
 else firewall; service; fi
