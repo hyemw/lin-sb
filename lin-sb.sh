@@ -56,6 +56,11 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
       6) bash "$0" --uninstall;;
       8) echo "添加中转出口（本机作中转，美国 VPS 作最后出口）"
+         echo "操作说明:"
+         echo "  1. 先在出口机(美国VPS)装好本脚本，输 sb 选 3，复制第一条 vless:// Reality 链接"
+         echo "  2. 回到本机选 8，输入出口 IP，再把那条链接整条粘贴进来"
+         echo "  3. 脚本自动解析存好，以后只需输入出口 IP"
+         echo "  4. 生成的中转节点在本机 8444 端口，sb 选 3 查看，名字带 Relay-US"
          read -rp "出口 IP (例: 35.212.239.243): " eip
          mkdir -p "$ROOT"
          if [ -f "$ROOT/relay.env" ] && grep -q "EXIT_IP=$eip" "$ROOT/relay.env"; then
