@@ -53,9 +53,11 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       5) echo "当前核心: $(/usr/local/bin/sing-box version 2>/dev/null | head -1)"
          echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
       6) bash "$0" --uninstall;;
-      7) . "$ROOT/creds.env" 2>/dev/null && ls "$ROOT/sub/$SUB_PATH/" 2>/dev/null \
-           && echo "订阅路径: /$SUB_PATH/clmi.yaml 与 /$SUB_PATH/jhsub.txt（端口 29897，域名见安装参数）" \
-           || echo "暂无订阅，先安装";;
+      7) if [ -f "$ROOT/state.env" ] && [ -f "$ROOT/creds.env" ]; then
+           . "$ROOT/state.env"; . "$ROOT/creds.env"
+           echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
+           echo "sing-box:     https://$DOMAIN:29897/$SUB_PATH/jhsub.txt"
+         else echo "暂无订阅，先安装"; fi;;
       0) exit 0;;
       *) echo "无效选择";;
     esac
@@ -392,6 +394,7 @@ if [ "$DRY_RUN" = 0 ] && [ -w /usr/local/bin ]; then
   chmod +x /usr/local/bin/sb
 fi
 cf_remind
+mkdir -p "$ROOT" && printf 'DOMAIN=%s\nNAME=%s\nTEMPLATE=%s\n' "$DOMAIN" "$NAME" "$TEMPLATE" > "$ROOT/state.env"
 install_core
 gen_creds
 gen_cert
