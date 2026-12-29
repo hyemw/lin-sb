@@ -42,8 +42,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
          read -rp "选模板 [1]: " tc; case "$tc" in 2) t=google;; *) t=standard;; esac
          read -rp "域名 (例: rb.hyggnas.ccwu.cc): " d
-         read -rp "机器名 (例: JP-Aliyun-01): " n
-         "$0" --template "$t" --domain "$d" --name "$n";;
+         "$0" --template "$t" --domain "$d";;
       2) systemctl status lin-sb --no-pager 2>/dev/null || echo "未安装";;
       3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
       4) read -rp "模板: " t; read -rp "域名: " d; read -rp "机器名: " n
@@ -78,7 +77,16 @@ if [ -t 0 ]; then
     read -rp "选模板 [1]: " tc; case "$tc" in 2) TEMPLATE=google;; *) TEMPLATE=standard;; esac
   fi
   [ -n "$DOMAIN" ] || read -rp "域名 (例: rb.hyggnas.ccwu.cc): " DOMAIN
-  [ -n "$NAME" ] || read -rp "机器名 (例: JP-Aliyun-01): " NAME
+  if [ -z "$NAME" ]; then
+    # 建议名: 按域名前缀映射已知机器，未知则用主机名
+    case "${DOMAIN%%.*}" in
+      rb) SUGGEST=JP-Aliyun-01;; ha) SUGGEST=HK-Aliyun-01;; hg) SUGGEST=HK-Google-01;;
+      sb) SUGGEST=US-Aliyun-01;; g) SUGGEST=US-Google-Exit-01;; g2) SUGGEST=US-Google-Node-02;;
+      *) SUGGEST=$(hostname | tr 'a-z' 'A-Z');;
+    esac
+    read -rp "机器名 [建议: $SUGGEST，直接回车采用]: " NAME
+    NAME=${NAME:-$SUGGEST}
+  fi
 fi
 case "$TEMPLATE" in google|standard) ;; *) echo "--template 必须是 google 或 standard" >&2; exit 2;; esac
 [ -n "$DOMAIN" ] || { echo "缺 --domain" >&2; exit 2; }
