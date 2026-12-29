@@ -427,6 +427,17 @@ EOF
   if [ "$TEMPLATE" = standard ]; then
     echo "  - {name: \"$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$dir/clmi.yaml"
   fi
+  if [ -f "$ROOT/relay.env" ]; then
+    echo "  - {name: \"$NAME-Relay-US\", type: vless, server: $DOMAIN, port: 8444, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
+  fi
+  if [ -f "$ROOT/argo.env" ]; then
+    . "$ROOT/argo.env"
+    echo "  - {name: \"$NAME-VMess-Argo\", type: vmess, server: $ARGO_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_DOMAIN}}}" >> "$dir/clmi.yaml"
+  fi
+  if [ -f "$ROOT/argo-fixed.env" ]; then
+    . "$ROOT/argo-fixed.env"
+    echo "  - {name: \"$NAME-VMess-ArgoFixed\", type: vmess, server: $ARGO_FIXED_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_FIXED_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_FIXED_DOMAIN}}}" >> "$dir/clmi.yaml"
+  fi
   grep '://' "$ROOT/links.txt" > "$dir/jhsub.txt" || true
   cat > "$ROOT/sub_server.py" <<'PYEOF'
 import http.server, ssl, sys, os
