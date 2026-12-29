@@ -259,7 +259,8 @@ tuic://$UUID:$TUIC_PASS@$DOMAIN:$P_TUIC?sni=$DOMAIN&congestion_control=bbr&alpn=
 anytls://$ANYTLS_PASS@$DOMAIN:$P_ANYTLS?sni=$DOMAIN#$NAME-AnyTLS
 EOF
   if [ "$TEMPLATE" = standard ]; then
-    echo "vmess-ws: $DOMAIN:$P_VMESS path=/ws uuid=$UUID (Argo 接入后换隧道域名)" >> "$ROOT/links.txt"
+    local vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMessWS\",\"add\":\"$DOMAIN\",\"port\":\"$P_VMESS\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$DOMAIN\",\"path\":\"/ws\",\"tls\":\"\"}"
+    echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
   chmod 600 "$ROOT/links.txt"
   log "节点链接已写入 $ROOT/links.txt"
