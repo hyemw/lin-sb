@@ -42,13 +42,13 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
          read -rp "选模板 [1]: " tc; case "$tc" in 2) t=google;; *) t=standard;; esac
          read -rp "域名 (例: rb.hyggnas.ccwu.cc): " d
-         "$0" --template "$t" --domain "$d";;
+         bash "$0" --template "$t" --domain "$d";;
       2) systemctl status lin-sb --no-pager 2>/dev/null || echo "未安装";;
       3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
       4) read -rp "模板: " t; read -rp "域名: " d; read -rp "机器名: " n
-         "$0" --template "$t" --domain "$d" --name "$n" --rotate;;
+         bash "$0" --template "$t" --domain "$d" --name "$n" --rotate;;
       5) echo "改脚本内 SB_VERSION 与 SHA256 后重跑安装即可更新";;
-      6) "$0" --uninstall;;
+      6) bash "$0" --uninstall;;
       7) . "$ROOT/creds.env" 2>/dev/null && ls "$ROOT/sub/$SUB_PATH/" 2>/dev/null \
            && echo "订阅路径: /$SUB_PATH/clmi.yaml 与 /$SUB_PATH/jhsub.txt（端口 29897，域名见安装参数）" \
            || echo "暂无订阅，先安装";;
