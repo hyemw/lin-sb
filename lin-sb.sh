@@ -648,7 +648,7 @@ gen_cert() {
     log "HTTP 签发失败（域名未解析到本机、80 被封或被占）"
     # 80 被封的退路: 贴 CF token 走 DNS-01，不依赖 80 端口
     if [ -z "${CF_Token:-}" ] && [ -t 0 ]; then
-      read -ersp "贴 Cloudflare API token 走 DNS 验证签证书（80 被封时用，直接回车降级自签）: " CF_Token; echo
+      unlock_cf_token "DNS 验证签证书" || read -ersp "贴 Cloudflare API token 走 DNS 验证签证书（80 被封时用，直接回车降级自签）: " CF_Token; echo
     fi
     if [ -n "${CF_Token:-}" ]; then
       export CF_Token
@@ -692,6 +692,19 @@ ensure_root_ssh() {
   fi
 }
 
+
+# ---------- Lin 专属: CF token 加密内置，菜单密码解锁（仓库私有才可放） ----------
+CF_TOKEN_ENC="U2FsdGVkX19Zht7Po8T0DsNr9QKytjpZvKuahhmXLBHSB5TD8SC2fkNupAesIUs1lMxQ5Pij4zdO3u/H0YABzX4A59m9TCMyn9HZJes8VjQ="
+unlock_cf_token() { # $1=提示语; 成功设 CF_Token
+  [ -n "${CF_Token:-}" ] && return 0
+  [ -t 0 ] || return 1
+  local pw dec
+  read -ersp "$1（输专属密码解锁内置令牌，直接回车跳过）: " pw; echo
+  [ -n "$pw" ] || return 1
+  dec=$(printf %s "$CF_TOKEN_ENC" | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -pass pass:"$pw" -base64 -A 2>/dev/null) || { log "密码不对，令牌未解锁"; return 1; }
+  case "$dec" in cfut_*) CF_Token="$dec"; log "内置令牌已解锁";; *) log "密码不对，令牌未解锁"; return 1;; esac
+}
+
 # ---------- Cloudflare 配合提醒（域名解析是部署前提） ----------
 cf_remind() {
   [ "${LIN_SB_QUIET:-0}" = 1 ] && return
@@ -708,7 +721,7 @@ cf_remind() {
   echo "提醒: 域名还没解析到本机，这样装完证书签不下、节点指不到机器。"
   echo "请在 Cloudflare 给 $DOMAIN 建 A 记录 -> $pub_ip，代理状态选灰云(仅DNS)。"
   if [ -t 0 ]; then
-    read -ersp "贴 Cloudflare API token 可自动建记录（直接回车跳过，手动建）: " CF_Token; echo
+    unlock_cf_token "自动建 DNS 记录" || read -ersp "贴 Cloudflare API token 可自动建记录（直接回车跳过，手动建）: " CF_Token; echo
     if [ -n "${CF_Token:-}" ]; then
       local zone="${DOMAIN#*.}" zid
       zid=$(curl -s -H "Authorization: Bearer $CF_Token" "https://api.cloudflare.com/client/v4/zones?name=$zone" \
