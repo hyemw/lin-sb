@@ -650,6 +650,29 @@ gen_cert() {
   log "警告: 自签证书，客户端需 skip-cert-verify；正式机器请给域名+CF_Token 签正规证书"
 }
 
+# ---------- root 密钥登录（GCP 等默认 PermitRootLogin no，装完进不去） ----------
+ensure_root_ssh() {
+  [ "$DRY_RUN" = 1 ] && return
+  [ "${LIN_SB_SKIP_SYSTEM:-0}" = 1 ] && return
+  [ "$(id -u)" = 0 ] || { log "非 root 运行，跳过 PermitRootLogin 处理"; return; }
+  command -v sshd >/dev/null 2>&1 || return
+  local cur
+  cur=$(sshd -T 2>/dev/null | awk '$1=="permitrootlogin"{print $2}')
+  case "$cur" in
+    without-password|prohibit-password|forced-commands-only|yes)
+      log "root 密钥登录已放行（permitrootlogin $cur）"; return ;;
+  esac
+  mkdir -p /etc/ssh/sshd_config.d
+  printf 'PermitRootLogin prohibit-password\n' > /etc/ssh/sshd_config.d/99-lin-root.conf
+  if sshd -t 2>/dev/null; then
+    systemctl reload ssh 2>/dev/null || systemctl reload sshd 2>/dev/null || true
+    log "已放行 root 密钥登录（PermitRootLogin prohibit-password，原值 ${cur:-未知}）"
+  else
+    rm -f /etc/ssh/sshd_config.d/99-lin-root.conf
+    log "警告: sshd 配置校验失败，已撤销 PermitRootLogin 修改，root 密钥登录未放行"
+  fi
+}
+
 # ---------- Cloudflare 配合提醒（域名解析是部署前提） ----------
 cf_remind() {
   [ "${LIN_SB_QUIET:-0}" = 1 ] && return
@@ -687,6 +710,7 @@ if [ "$DRY_RUN" = 0 ] && [ -w /usr/local/bin ]; then
   printf '#!/bin/sh\nexec bash %s "$@"\n' "$(readlink -f "$0")" > /usr/local/bin/sb
   chmod +x /usr/local/bin/sb
 fi
+ensure_root_ssh
 cf_remind
 mkdir -p "$ROOT" && printf 'DOMAIN=%s\nNAME=%s\nTEMPLATE=%s\n' "$DOMAIN" "$NAME" "$TEMPLATE" > "$ROOT/state.env"
 install_core
