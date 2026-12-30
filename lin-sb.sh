@@ -400,7 +400,7 @@ EOF
   for rf in "$ROOT"/relay-*.env; do
     [ -f "$rf" ] || continue
     . "$rf"
-    echo "vless://$UUID@$DOMAIN:$RELAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Relay-US$RELAY_IDX" >> "$ROOT/links.txt"
+    echo "vless://$UUID@$DOMAIN:$RELAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#US-Relay$RELAY_IDX-via-${NAME#*-}" >> "$ROOT/links.txt"
   done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
@@ -437,7 +437,7 @@ EOF
   for rf in "$ROOT"/relay-*.env; do
     [ -f "$rf" ] || continue
     . "$rf"
-    echo "  - {name: \"$NAME-Relay-US$RELAY_IDX\", type: vless, server: $DOMAIN, port: $RELAY_PORT, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
+    echo "  - {name: \"US-Relay$RELAY_IDX-via-${NAME#*-}\", type: vless, server: $DOMAIN, port: $RELAY_PORT, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
   done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
