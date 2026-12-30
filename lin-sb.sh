@@ -40,7 +40,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
   while true; do
     echo "=== lin-sb 菜单 ==="
     echo "1) 一键安装（选模板/域名/机器名）  2) 查看状态  3) 查看节点链接"
-    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  8) 添加中转出口  9) 开启Argo隧道  0) 退出"
+    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  8) 添加中转出口  9) 开启Argo隧道  10) 分享链接  0) 退出"
     read -rp "选择: " choice
     case "$choice" in
       1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
@@ -100,6 +100,33 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
            echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
            echo "sing-box:     https://$DOMAIN:29897/$SUB_PATH/jhsub.txt"
          else echo "暂无订阅，先安装"; fi;;
+      10) echo "分享链接（访客独立凭据，只含本机直连节点，不含中转/Argo；删掉即吊销）"
+         echo "1) 新建分享  2) 查看已有分享  3) 删除分享"
+         read -rp "选择 [1]: " gc
+         case "$gc" in
+           2) ls "$ROOT"/guest-*.env >/dev/null 2>&1 || echo "暂无分享"
+              for gf in "$ROOT"/guest-*.env; do [ -f "$gf" ] || continue; . "$gf"; . "$ROOT/state.env"
+                echo "分享 [$GUEST_NAME]: https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"; done;;
+           3) read -rp "要删除的分享名: " gn
+              if [ -f "$ROOT/guest-$gn.env" ]; then . "$ROOT/guest-$gn.env"; rm -f "$ROOT/guest-$gn.env"; rm -rf "$ROOT/sub/$GUEST_PATH"
+                . "$ROOT/state.env"; bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
+                echo "分享 [$gn] 已删除，对方链接立即失效"
+              else echo "没有这个分享"; fi;;
+           *) read -rp "分享名 (例: friend1，只用字母数字): " gn
+              gn=$(echo "$gn" | tr -cd 'A-Za-z0-9_-'); [ -n "$gn" ] || gn=guest1
+              if [ -f "$ROOT/guest-$gn.env" ]; then echo "分享名已存在，换一个"; continue; fi
+              umask 077
+              printf 'GUEST_NAME=%s\nGUEST_UUID=%s\nGUEST_HY2_PASS=%s\nGUEST_TUIC_PASS=%s\nGUEST_ANYTLS_PASS=%s\nGUEST_PATH=share-%s\n' \
+                "$gn" "$(/usr/local/bin/sing-box generate uuid)" \
+                "$(openssl rand -base64 18 | tr -d '/+=')" "$(openssl rand -base64 18 | tr -d '/+=')" \
+                "$(openssl rand -base64 18 | tr -d '/+=')" "$(openssl rand -hex 8)" > "$ROOT/guest-$gn.env"
+              chmod 600 "$ROOT/guest-$gn.env"
+              . "$ROOT/state.env"; bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
+              . "$ROOT/guest-$gn.env"
+              echo "分享链接 [$gn]（发给对方即可）:"
+              echo "  Clash/Mihomo: https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"
+              echo "  sing-box:     https://$DOMAIN:29897/$GUEST_PATH/jhsub.txt";;
+         esac;;
       0) exit 0;;
       *) echo "无效选择";;
     esac
@@ -315,8 +342,19 @@ gen_config() {
   . "$ROOT/creds.env"
   [ -f "$ROOT/config.json" ] && cp "$ROOT/config.json" "$ROOT/config.json.bak"
   local vmess_in="" argo_note=""
+  local g_reality="" g_hy2="" g_tuic="" g_anytls="" g_vmess=""
+  for gf in "$ROOT"/guest-*.env; do
+    [ -f "$gf" ] || continue
+    . "$gf"
+    g_reality="$g_reality,{\"uuid\":\"$GUEST_UUID\",\"flow\":\"xtls-rprx-vision\"}"
+    g_hy2="$g_hy2,{\"password\":\"$GUEST_HY2_PASS\"}"
+    g_tuic="$g_tuic,{\"uuid\":\"$GUEST_UUID\",\"password\":\"$GUEST_TUIC_PASS\"}"
+    g_anytls="$g_anytls,{\"password\":\"$GUEST_ANYTLS_PASS\"}"
+    g_vmess="$g_vmess,{\"uuid\":\"$GUEST_UUID\"}"
+  done
+  . "$ROOT/creds.env"
   if [ "$TEMPLATE" = standard ]; then
-    vmess_in=",{\"type\":\"vmess\",\"tag\":\"vmess-ws\",\"listen\":\"::\",\"listen_port\":$P_VMESS,\"users\":[{\"uuid\":\"$UUID\"}],\"transport\":{\"type\":\"ws\",\"path\":\"/ws\"}}"
+    vmess_in=",{\"type\":\"vmess\",\"tag\":\"vmess-ws\",\"listen\":\"::\",\"listen_port\":$P_VMESS,\"users\":[{\"uuid\":\"$UUID\"}$g_vmess],\"transport\":{\"type\":\"ws\",\"path\":\"/ws\"}}"
     argo_note="standard 模板含 VMess-WS，Argo 隧道单独由 cloudflared 出站接入"
   fi
   local relay_in="" relay_out="" relay_route=""
@@ -335,20 +373,20 @@ gen_config() {
   "dns": {"servers": [{"type": "https", "tag": "doh", "server": "1.1.1.1"}], "final": "doh"},
   "inbounds": [
     {"type": "vless", "tag": "reality", "listen": "::", "listen_port": $P_REALITY,
-     "users": [{"uuid": "$UUID", "flow": "xtls-rprx-vision"}],
+     "users": [{"uuid": "$UUID", "flow": "xtls-rprx-vision"}$g_reality],
      "tls": {"enabled": true, "server_name": "www.microsoft.com",
              "reality": {"enabled": true, "handshake": {"server": "www.microsoft.com", "server_port": 443},
                          "private_key": "$REALITY_PRIV", "short_id": ["$SHORT_ID"]}}},
     {"type": "hysteria2", "tag": "hy2", "listen": "::", "listen_port": $P_HY2,
-     "users": [{"password": "$HY2_PASS"}],
+     "users": [{"password": "$HY2_PASS"}$g_hy2],
      "tls": {"enabled": true, "server_name": "$DOMAIN",
              "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}},
     {"type": "tuic", "tag": "tuic", "listen": "::", "listen_port": $P_TUIC,
-     "users": [{"uuid": "$UUID", "password": "$TUIC_PASS"}], "congestion_control": "bbr",
+     "users": [{"uuid": "$UUID", "password": "$TUIC_PASS"}$g_tuic], "congestion_control": "bbr",
      "tls": {"enabled": true, "server_name": "$DOMAIN", "alpn": ["h3"],
              "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}},
     {"type": "anytls", "tag": "anytls", "listen": "::", "listen_port": $P_ANYTLS,
-     "users": [{"password": "$ANYTLS_PASS"}],
+     "users": [{"password": "$ANYTLS_PASS"}$g_anytls],
      "tls": {"enabled": true, "server_name": "$DOMAIN",
              "certificate_path": "$ROOT/cert.pem", "key_path": "$ROOT/key.pem"}}
     $vmess_in
@@ -468,6 +506,28 @@ EOF
     echo "  - {name: \"$FLAG$NAME-VMess-ArgoFixed\", type: vmess, server: $ARGO_FIXED_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_FIXED_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_FIXED_DOMAIN}}}" >> "$dir/clmi.yaml"
   fi
   grep '://' "$ROOT/links.txt" > "$dir/jhsub.txt" || true
+  for gf in "$ROOT"/guest-*.env; do
+    [ -f "$gf" ] || continue
+    . "$gf"; . "$ROOT/creds.env"
+    local gdir="$ROOT/sub/$GUEST_PATH"; mkdir -p "$gdir"
+    cat > "$gdir/clmi.yaml" <<GEOF
+proxies:
+  - {name: "$FLAG$NAME-Reality", type: vless, server: $DOMAIN, port: $P_REALITY, uuid: $GUEST_UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: "$SHORT_ID"}}
+  - {name: "$FLAG$NAME-Hy2", type: hysteria2, server: $DOMAIN, port: $P_HY2, ports: ${HOP_HY2/:/-}, password: $GUEST_HY2_PASS, sni: $DOMAIN}
+  - {name: "$FLAG$NAME-TUIC", type: tuic, server: $DOMAIN, port: $P_TUIC, uuid: $GUEST_UUID, password: $GUEST_TUIC_PASS, sni: $DOMAIN, alpn: [h3], congestion-controller: bbr}
+  - {name: "$FLAG$NAME-AnyTLS", type: anytls, server: $DOMAIN, port: $P_ANYTLS, password: $GUEST_ANYTLS_PASS, sni: $DOMAIN}
+GEOF
+    if [ "$TEMPLATE" = standard ]; then
+      echo "  - {name: \"$FLAG$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $GUEST_UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$gdir/clmi.yaml"
+    fi
+    cat > "$gdir/jhsub.txt" <<GEOF
+vless://$GUEST_UUID@$DOMAIN:$P_REALITY?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$FLAG$NAME-Reality
+hysteria2://$GUEST_HY2_PASS@$DOMAIN:$P_HY2?sni=$DOMAIN&mport=$P_HY2,${HOP_HY2/:/-}#$FLAG$NAME-Hy2
+tuic://$GUEST_UUID:$GUEST_TUIC_PASS@$DOMAIN:$P_TUIC?sni=$DOMAIN&congestion_control=bbr&alpn=h3#$FLAG$NAME-TUIC
+anytls://$GUEST_ANYTLS_PASS@$DOMAIN:$P_ANYTLS?sni=$DOMAIN#$FLAG$NAME-AnyTLS
+GEOF
+    log "分享 [$GUEST_NAME]: https://$DOMAIN:$P_SUB/$GUEST_PATH/clmi.yaml"
+  done
   cat > "$ROOT/sub_server.py" <<'PYEOF'
 import http.server, ssl, sys, os
 root, port, cert, key = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4]
