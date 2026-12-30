@@ -12,8 +12,10 @@ SB_VERSION="${SB_VERSION:-1.14.12}"   # 固定版本，不追 latest
 declare -A SB_SHA256=(
   [amd64]=46c37c49897680f296d2af2b142ddc02fce6f9db139ffbf51b61389f6c22be2a
   [arm64]=7dcf7445d816d8a0069255625a70836bb1ff5750c7422d8a13ce74c0a3a19ff6
+  [amd64-musl]=af599c3122826740e6bf7fd17f5bda17727d997a7c84e915715ca2c3602568ba
 )
 ROOT="${LIN_SB_ROOT:-/etc/lin-sb}"
+FLAG=""
 BIN="${LIN_SB_BIN:-/usr/local/bin/sing-box}"
 TEMPLATE="" DOMAIN="" NAME="" DRY_RUN=0 ROTATE=0 UNINSTALL=0 ARGO=0 ARGO_FIXED=0 ORIG_ARGC=$#
 
@@ -105,6 +107,48 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
 fi
 run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $*"; else "$@"; fi; }
 
+
+# ---------- 服务管理（systemd / OpenRC 双支持） ----------
+HAS_SYSTEMD=0; command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ] && HAS_SYSTEMD=1
+svc_install() { # name command...
+  local name="$1"; shift
+  if [ "$HAS_SYSTEMD" = 1 ]; then
+    cat > "/etc/systemd/system/$name.service" <<EOF2
+[Unit]
+Description=$name
+After=network.target
+[Service]
+ExecStart=$*
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=1048576
+[Install]
+WantedBy=multi-user.target
+EOF2
+    systemctl daemon-reload; systemctl enable "$name" >/dev/null 2>&1; systemctl restart "$name"
+  else
+    cat > "/etc/init.d/$name" <<EOF2
+#!/sbin/openrc-run
+command="$1"
+command_args="${*:2}"
+command_background=true
+pidfile="/run/$name.pid"
+output_log="/var/log/$name.log"
+error_log="/var/log/$name.log"
+depend() { need net; }
+EOF2
+    chmod +x "/etc/init.d/$name"
+    rc-update add "$name" default >/dev/null 2>&1 || true
+    rc-service "$name" restart >/dev/null 2>&1 || rc-service "$name" start
+  fi
+}
+svc_active() {
+  if [ "$HAS_SYSTEMD" = 1 ]; then systemctl is-active --quiet "$1"; else rc-service "$1" status >/dev/null 2>&1; fi
+}
+svc_log() {
+  if [ "$HAS_SYSTEMD" = 1 ]; then journalctl -u "$1" --no-pager -n 50 2>/dev/null; else tail -50 "/var/log/$1.log" 2>/dev/null; fi
+}
+
 # ---------- 卸载 ----------
 if [ "$UNINSTALL" = 1 ]; then
   log "卸载: 停服务、删 $ROOT 与 $BIN（防火墙规则按记录撤销）"
@@ -127,30 +171,18 @@ if [ "$ARGO" = 1 ]; then
       "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-$arch"
     chmod +x /usr/local/bin/cloudflared
   fi
-  cat > /etc/systemd/system/lin-sb-argo.service <<EOF
-[Unit]
-Description=lin-sb Argo tunnel ($NAME)
-After=network.target lin-sb.service
-[Service]
-ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 --url http://localhost:2053
-Restart=on-failure
-RestartSec=5
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl daemon-reload
-  systemctl enable --now lin-sb-argo
+  svc_install lin-sb-argo /usr/local/bin/cloudflared tunnel --no-autoupdate --protocol http2 --url http://localhost:2053
   log "Argo 隧道启动中，等隧道域名..."
   ARGO_DOMAIN=""
   for i in $(seq 1 30); do
-    ARGO_DOMAIN=$(journalctl -u lin-sb-argo --no-pager -n 50 2>/dev/null \
+    ARGO_DOMAIN=$(svc_log lin-sb-argo \
       | grep -oE '[a-z0-9-]+\.trycloudflare\.com' | tail -1)
     [ -n "$ARGO_DOMAIN" ] && break
     sleep 2
   done
   [ -n "$ARGO_DOMAIN" ] || { echo "Argo 域名没拿到，看 journalctl -u lin-sb-argo" >&2; exit 1; }
   echo "ARGO_DOMAIN=$ARGO_DOMAIN" > "$ROOT/argo.env"
-  vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
+  vmess_json="{\"v\":\"2\",\"ps\":\"$FLAG$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
   grep -v "VMess-Argo" "$ROOT/links.txt" > "$ROOT/links.tmp" 2>/dev/null || true
   # links.txt 无名字段，按 vmess 隧道域名去重: 简单追加前删旧 argo 行
   grep -v "trycloudflare" "$ROOT/links.tmp" > "$ROOT/links.txt" 2>/dev/null || true
@@ -190,9 +222,9 @@ EOF
   systemctl daemon-reload
   systemctl enable --now lin-sb-argo-fixed
   sleep 5
-  systemctl is-active --quiet lin-sb-argo-fixed || { echo "固定隧道未起来，看 journalctl -u lin-sb-argo-fixed" >&2; exit 1; }
+  svc_active lin-sb-argo-fixed || { echo "固定隧道未起来，看 journalctl -u lin-sb-argo-fixed" >&2; exit 1; }
   echo "ARGO_FIXED_DOMAIN=$ARGO_HOST" > "$ROOT/argo-fixed.env"
-  vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_HOST\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_HOST\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_HOST\"}"
+  vmess_json="{\"v\":\"2\",\"ps\":\"$FLAG$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_HOST\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_HOST\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_HOST\"}"
   echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   log "Argo 固定节点已生成: $ARGO_HOST:443 (VMess-WS-TLS，域名永久不变)"
   log "提醒: Cloudflare 隧道里把 $ARGO_HOST 的服务地址设为 http://localhost:2053"
@@ -222,9 +254,10 @@ case "$TEMPLATE" in google|standard) ;; *) echo "--template 必须是 google 或
 [ -n "$NAME" ] || NAME="$DOMAIN"
 
 # 固定端口模板（2026-12-30 定版）
-P_REALITY=443 P_ANYTLS=8443 P_VMESS=2053 P_HY2=443 P_TUIC=8443 P_SUB=29897
+P_REALITY=${LIN_SB_P_REALITY:-443} P_ANYTLS=8443 P_VMESS=2053 P_HY2=443 P_TUIC=8443 P_SUB=29897
 HOP_HY2="20000:20999" HOP_TUIC="21000:21999"   # iptables 区间语法用冒号
 
+case "$NAME" in JP*) FLAG="🇯🇵";; HK*) FLAG="🇭🇰";; US*) FLAG="🇺🇸";; SG*) FLAG="🇸🇬";; *) FLAG="🌍";; esac
 log "模板=$TEMPLATE 域名=$DOMAIN 机器=$NAME 版本=$SB_VERSION dry_run=$DRY_RUN"
 log "将放行端口: 443/tcp 8443/tcp 2053/tcp 29897/tcp 443/udp 8443/udp $HOP_HY2/udp $HOP_TUIC/udp"
 
@@ -234,6 +267,7 @@ install_core() {
     log "核心已是 $SB_VERSION，跳过下载"; return
   fi
   local arch; arch=$(uname -m); case "$arch" in x86_64) arch=amd64;; aarch64) arch=arm64;; *) echo "不支持架构 $arch" >&2; exit 1;; esac
+  if [ -f /etc/alpine-release ] || ldd /bin/sh 2>&1 | grep -qi musl; then arch="$arch-musl"; fi
   local pkg="sing-box-${SB_VERSION}-linux-${arch}"
   local url="https://github.com/SagerNet/sing-box/releases/download/v${SB_VERSION}/${pkg}.tar.gz"
   log "下载 $url"
@@ -347,8 +381,8 @@ firewall() {
       iptables -C INPUT $spec -j ACCEPT 2>/dev/null || iptables -A INPUT $spec -j ACCEPT
     fi
   done
-  for hop in "$HOP_HY2:$P_HY2" "$HOP_TUIC:$P_TUIC"; do
-    local range="${hop%%:*}" target="${hop##*:}"
+  for hop in "$HOP_HY2=$P_HY2" "$HOP_TUIC=$P_TUIC"; do
+    local range="${hop%%=*}" target="${hop##*=}"
     if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: iptables -t nat -A PREROUTING -p udp --dport $range -j DNAT --to-destination :$target"
     else
       iptables -t nat -C PREROUTING -p udp --dport "$range" -j DNAT --to-destination ":$target" 2>/dev/null \
@@ -361,23 +395,9 @@ firewall() {
 # ---------- systemd + 启动 + 自检 ----------
 service() {
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 写 lin-sb.service 并 systemctl enable --now"; return; fi
-  cat > /etc/systemd/system/lin-sb.service <<EOF
-[Unit]
-Description=lin-sb sing-box ($NAME)
-After=network.target
-[Service]
-ExecStart=$BIN run -c $ROOT/config.json
-Restart=on-failure
-RestartSec=3
-LimitNOFILE=1048576
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl daemon-reload
-  systemctl enable lin-sb
-  systemctl restart lin-sb
+  svc_install lin-sb "$BIN" run -c "$ROOT/config.json"
   sleep 2
-  systemctl is-active --quiet lin-sb || { echo "服务未起来，最近日志:" >&2; journalctl -u lin-sb --no-pager -n 15 >&2; exit 1; }
+  svc_active lin-sb || { echo "服务未起来，最近日志:" >&2; svc_log lin-sb | tail -15 >&2; exit 1; }
   log "服务运行中"
 }
 
@@ -388,28 +408,28 @@ output_links() {
   . "$ROOT/creds.env"
   umask 077
   cat > "$ROOT/links.txt" <<EOF
-vless://$UUID@$DOMAIN:$P_REALITY?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Reality
-hysteria2://$HY2_PASS@$DOMAIN:$P_HY2?sni=$DOMAIN&mport=$P_HY2,${HOP_HY2/:/-}#$NAME-Hy2
-tuic://$UUID:$TUIC_PASS@$DOMAIN:$P_TUIC?sni=$DOMAIN&congestion_control=bbr&alpn=h3#$NAME-TUIC
-anytls://$ANYTLS_PASS@$DOMAIN:$P_ANYTLS?sni=$DOMAIN#$NAME-AnyTLS
+vless://$UUID@$DOMAIN:$P_REALITY?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$FLAG$NAME-Reality
+hysteria2://$HY2_PASS@$DOMAIN:$P_HY2?sni=$DOMAIN&mport=$P_HY2,${HOP_HY2/:/-}#$FLAG$NAME-Hy2
+tuic://$UUID:$TUIC_PASS@$DOMAIN:$P_TUIC?sni=$DOMAIN&congestion_control=bbr&alpn=h3#$FLAG$NAME-TUIC
+anytls://$ANYTLS_PASS@$DOMAIN:$P_ANYTLS?sni=$DOMAIN#$FLAG$NAME-AnyTLS
 EOF
   if [ "$TEMPLATE" = standard ]; then
-    local vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMessWS\",\"add\":\"$DOMAIN\",\"port\":\"$P_VMESS\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$DOMAIN\",\"path\":\"/ws\",\"tls\":\"\"}"
+    local vmess_json="{\"v\":\"2\",\"ps\":\"$FLAG$NAME-VMessWS\",\"add\":\"$DOMAIN\",\"port\":\"$P_VMESS\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$DOMAIN\",\"path\":\"/ws\",\"tls\":\"\"}"
     echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
   for rf in "$ROOT"/relay-*.env; do
     [ -f "$rf" ] || continue
     . "$rf"
-    echo "vless://$UUID@$DOMAIN:$RELAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#US-Relay$RELAY_IDX-via-${NAME#*-}" >> "$ROOT/links.txt"
+    echo "vless://$UUID@$DOMAIN:$RELAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#🇺🇸US-Relay$RELAY_IDX-via-${DOMAIN%%.*}" >> "$ROOT/links.txt"
   done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
-    vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
+    vmess_json="{\"v\":\"2\",\"ps\":\"$FLAG$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
     echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
   if [ -f "$ROOT/argo-fixed.env" ]; then
     . "$ROOT/argo-fixed.env"
-    vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_FIXED_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_FIXED_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_FIXED_DOMAIN\"}"
+    vmess_json="{\"v\":\"2\",\"ps\":\"$FLAG$NAME-VMess-ArgoFixed\",\"add\":\"$ARGO_FIXED_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_FIXED_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_FIXED_DOMAIN\"}"
     echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
   chmod 600 "$ROOT/links.txt"
@@ -426,26 +446,26 @@ gen_sub() {
   mkdir -p "$dir"
   cat > "$dir/clmi.yaml" <<EOF
 proxies:
-  - {name: "$NAME-Reality", type: vless, server: $DOMAIN, port: $P_REALITY, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: "$SHORT_ID"}}
-  - {name: "$NAME-Hy2", type: hysteria2, server: $DOMAIN, port: $P_HY2, ports: ${HOP_HY2/:/-}, password: $HY2_PASS, sni: $DOMAIN}
-  - {name: "$NAME-TUIC", type: tuic, server: $DOMAIN, port: $P_TUIC, uuid: $UUID, password: $TUIC_PASS, sni: $DOMAIN, alpn: [h3], congestion-controller: bbr}
-  - {name: "$NAME-AnyTLS", type: anytls, server: $DOMAIN, port: $P_ANYTLS, password: $ANYTLS_PASS, sni: $DOMAIN}
+  - {name: "$FLAG$NAME-Reality", type: vless, server: $DOMAIN, port: $P_REALITY, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: "$SHORT_ID"}}
+  - {name: "$FLAG$NAME-Hy2", type: hysteria2, server: $DOMAIN, port: $P_HY2, ports: ${HOP_HY2/:/-}, password: $HY2_PASS, sni: $DOMAIN}
+  - {name: "$FLAG$NAME-TUIC", type: tuic, server: $DOMAIN, port: $P_TUIC, uuid: $UUID, password: $TUIC_PASS, sni: $DOMAIN, alpn: [h3], congestion-controller: bbr}
+  - {name: "$FLAG$NAME-AnyTLS", type: anytls, server: $DOMAIN, port: $P_ANYTLS, password: $ANYTLS_PASS, sni: $DOMAIN}
 EOF
   if [ "$TEMPLATE" = standard ]; then
-    echo "  - {name: \"$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$dir/clmi.yaml"
+    echo "  - {name: \"$FLAG$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$dir/clmi.yaml"
   fi
   for rf in "$ROOT"/relay-*.env; do
     [ -f "$rf" ] || continue
     . "$rf"
-    echo "  - {name: \"US-Relay$RELAY_IDX-via-${NAME#*-}\", type: vless, server: $DOMAIN, port: $RELAY_PORT, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
+    echo "  - {name: \"🇺🇸US-Relay$RELAY_IDX-via-${DOMAIN%%.*}\", type: vless, server: $DOMAIN, port: $RELAY_PORT, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
   done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
-    echo "  - {name: \"$NAME-VMess-Argo\", type: vmess, server: $ARGO_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_DOMAIN}}}" >> "$dir/clmi.yaml"
+    echo "  - {name: \"$FLAG$NAME-VMess-Argo\", type: vmess, server: $ARGO_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_DOMAIN}}}" >> "$dir/clmi.yaml"
   fi
   if [ -f "$ROOT/argo-fixed.env" ]; then
     . "$ROOT/argo-fixed.env"
-    echo "  - {name: \"$NAME-VMess-ArgoFixed\", type: vmess, server: $ARGO_FIXED_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_FIXED_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_FIXED_DOMAIN}}}" >> "$dir/clmi.yaml"
+    echo "  - {name: \"$FLAG$NAME-VMess-ArgoFixed\", type: vmess, server: $ARGO_FIXED_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_FIXED_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_FIXED_DOMAIN}}}" >> "$dir/clmi.yaml"
   fi
   grep '://' "$ROOT/links.txt" > "$dir/jhsub.txt" || true
   cat > "$ROOT/sub_server.py" <<'PYEOF'
@@ -458,22 +478,9 @@ httpd = http.server.HTTPServer(("0.0.0.0", port), http.server.SimpleHTTPRequestH
 httpd.socket = ctx.wrap_socket(httpd.socket, server_side=True)
 httpd.serve_forever()
 PYEOF
-  cat > /etc/systemd/system/lin-sb-sub.service <<EOF
-[Unit]
-Description=lin-sb subscription HTTPS ($NAME)
-After=network.target
-[Service]
-ExecStart=/usr/bin/python3 $ROOT/sub_server.py $ROOT/sub $P_SUB $ROOT/cert.pem $ROOT/key.pem
-Restart=on-failure
-RestartSec=3
-[Install]
-WantedBy=multi-user.target
-EOF
-  systemctl daemon-reload
-  systemctl enable lin-sb-sub
-  systemctl restart lin-sb-sub
+  svc_install lin-sb-sub /usr/bin/python3 "$ROOT/sub_server.py" "$ROOT/sub" "$P_SUB" "$ROOT/cert.pem" "$ROOT/key.pem"
   sleep 1
-  systemctl is-active --quiet lin-sb-sub || { echo "订阅服务未起来" >&2; exit 1; }
+  svc_active lin-sb-sub || { echo "订阅服务未起来" >&2; exit 1; }
   log "单机订阅链接:"
   log "  Clash/Mihomo: https://$DOMAIN:$P_SUB/$SUB_PATH/clmi.yaml"
   log "  sing-box:     https://$DOMAIN:$P_SUB/$SUB_PATH/jhsub.txt"
