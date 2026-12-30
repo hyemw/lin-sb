@@ -1,101 +1,24 @@
-![lin-sb](docs/banner.svg)
+# lin-sb
 
-# lin-sb — sing-box 一键部署与多机管理
+Lin 专属 sing-box 一键部署脚本（私有仓库，个人使用）。
 
-[![License: GPLv3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
-[![sing-box](https://img.shields.io/badge/core-sing--box%201.14.12-green.svg)](https://github.com/SagerNet/sing-box)
-[![Platform](https://img.shields.io/badge/platform-Debian%20%7C%20Ubuntu%20%7C%20Alpine-lightgrey.svg)](#使用方法)
+一条命令装好：Reality / Hysteria2 / TUIC / AnyTLS（谷歌模板）或全套含 VMess-WS + Argo（标准模板），正规证书自动签发续期，订阅链接自动生成，终端菜单 `sb` 管理全部功能：状态、节点与订阅、分享链接、中转、Argo、轮换凭据、更新核心、卸载。
 
-一条命令，在一台干净的 VPS 上装好五协议节点、HTTPS 订阅、分享链接和中转，全部在交互菜单里完成，不用手改配置文件。
+## 安装
 
-一键脚本不等于没有选择：lin-sb 的理念是最短默认路径 + 完整操作菜单。安装时有引导提示和建议值（回车采用），装完后状态、链接、分享、中转、轮换、更新、卸载都在菜单里，随时可改、随时可退（每一步输 `0` 返回）。
-
-## 设计说明
-
-- **固定端口模板**：Reality 443/TCP、AnyTLS 8443/TCP、VMess-WS 2053/TCP、Hysteria2 443/UDP（跳跃段 20000–20999）、TUIC 8443/UDP（跳跃段 21000–21999）、订阅 HTTPS 29897/TCP。云防火墙照模板放行即可，多台机器统一好记。
-- **凭据幂等**：UUID/密码/密钥首次生成后保存在本机（权限 600），重装不换、链接不失效；只有菜单「轮换凭据」才换，旧链接立即作废。
-- **订阅纯节点**：单机订阅只输出节点，不带规则。规则放客户端（OpenClash 自带覆写、Surfing 自带模板、Clash Meta 用自己的规则模板套订阅链接），互不冲突。
-- **分享与自用分离**：分享链接用访客独立凭据，只含本机直连节点，不含中转/Argo；不想分享了删掉即吊销，自己的 UUID 不受影响。
-- **安全默认**：只增补模板端口的防火墙规则，绝不清空 iptables；核心版本固定并校验 SHA256；配置生成后先 `sing-box check` 通过才生效，失败自动回滚备份。
-- **多机统一**：同一条命令装所有机器，菜单完全一致；不需要的功能（中转/Argo）不选即可。支持 Alpine/OpenRC。
-
-## 功能
-
-- 五协议一键安装：VLESS-Reality、Hysteria2（端口跳跃）、TUIC（端口跳跃）、AnyTLS、VMess-WS
-- HTTPS 订阅（Clash `clmi.yaml` + sing-box `jhsub.txt` 两种格式），随机路径，菜单内直接显示订阅二维码，手机扫码导入
-- 分享链接：访客独立 UUID/密码，新建/查看/按编号删除，带分享二维码，删掉即吊销
-- 中转：把本机流量转发到指定出口机（多出口自动分配端口），适合香港/日本机借道美国出口
-- Argo 隧道：临时隧道（trycloudflare，免域名快速用）+ 固定隧道（自己的域名+token，长期稳定）
-- 维护：状态查看、凭据轮换、核心更新、干净卸载（卸载有确认，默认返回）
-- 证书自动：优先复用已有证书，支持 Cloudflare DNS-01 / HTTP-01 自动签发与续期
-- Cloudflare 域名检查：安装前打印公网 IP 与解析结果，提醒灰云（DNS only），未解析时可粘贴 API token 自动建 A 记录（token 不保存）
-- 交互细节：分组彩色菜单、每步可返回、输入支持退格/方向键编辑、已装机器自动预填当前值、危险操作二次确认、分享/中转只显示结果不刷屏
-
-## 适合谁
-
-- 有多台 VPS，想用同一套方法统一部署、统一管理的人
-- 想把节点分享给家人朋友，但不想交出自己 UUID、且能随时吊销的人
-- 需要中转出口（本地机 + 海外出口机组合）的人
-- 不想手写 sing-box JSON 配置、也不想装面板的人
-
-## 使用方法
-
-在 VPS 上以 root 执行一条命令（什么都不用改）：
+新机器先按管理手册第 0 节装好终端密钥，再下载脚本运行（私有仓库，下载需 GitHub 认证）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/hyemw/sing-box-yg/main/lin-sb.sh -o /root/lin-sb.sh && bash /root/lin-sb.sh
+curl -fsSL -H "Authorization: Bearer <GitHub令牌>" https://raw.githubusercontent.com/hyemw/lin-sb/main/lin-sb.sh -o /root/lin-sb.sh
+bash /root/lin-sb.sh --template google --domain <你的灰云域名> --name <机器名>
 ```
 
-1. 选模板：`1` 标准版（五协议+Argo）/ `2` Google 云版（四协议，不用 Argo）
-2. 填域名：先在 Cloudflare 建好灰云（DNS only）A 记录指向本机 IP，脚本会检查解析
-3. 机器名有建议值，回车采用；安装自动完成
-4. 装完后随时运行 `sb` 打开菜单
+或无参数运行进菜单：`bash /root/lin-sb.sh`
 
-菜单演示：
+## 证书
 
-```text
-━━ lin-sb ━━━━━━━━━━━━━━━━━━━━━━━
-  <机器名> <域名> ● 运行中
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
- [安装]  1) 一键安装
- [使用]  2) 状态  3) 节点与订阅链接  10) 分享链接
- [扩展]  8) 中转  9) Argo隧道
- [维护]  4) 轮换凭据  5) 更新核心  6) 卸载  0) 退出
-```
+默认 HTTP 验证自动签正规证书（域名灰云解析到本机、80 放行）。80 被封时菜单提示输专属密码解锁内置 Cloudflare 令牌，走 DNS 验证。
 
-- 菜单 `3`：节点链接 + HTTPS 订阅链接 + 订阅二维码
-- 菜单 `10`：新建/查看/删除分享链接（访客独立凭据，带二维码）
-- 菜单 `8`：添加中转出口（首次粘贴出口机 Reality 链接，之后只填 IP）
-- 菜单 `9`：Argo 临时隧道 / 固定隧道
-- 菜单 `4`：轮换全部凭据，旧链接立即失效
+## 许可
 
-> 云防火墙/安全组需放行：TCP 443、8443、2053、29897（中转另加 8444 起）；UDP 443、8443、20000–20999、21000–21999。
-
-## 常见问题
-
-**订阅链接打不开？**
-先确认云防火墙放行了 TCP 29897、域名是灰云解析到本机 IP。菜单 `2` 看服务是否运行中。
-
-**Hy2/TUIC 连不上，Reality 正常？**
-多半是 UDP 没放行：安全组要放行 UDP 443、8443 和跳跃段 20000–20999、21000–21999。
-
-**分享给别人后怎么收回？**
-菜单 `10` → 删除，按编号选，链接立即 404，对方节点同时失效；自己的节点不受影响。
-
-**重装会换链接吗？**
-不会。凭据保存在本机，重装复用；只有菜单 `4` 轮换才换。轮换后记得刷新所有订阅消费端（路由器 provider、手机）。
-
-**二维码在终端里变形？**
-是终端字体行高问题，不是二维码错误。手机终端和多数现代终端显示正常；变形时直接复制链接导入即可。
-
-**Argo 临时隧道域名变了？**
-临时隧道域名重启会变，变了重跑菜单 `9` 并更新订阅。长期用请用固定隧道（自己的域名+token，Cloudflare 侧服务指向 `http://localhost:2053`）。
-
-**支持哪些系统？**
-Debian / Ubuntu（systemd）和 Alpine（OpenRC），amd64 / arm64。
-
-## 致谢与协议
-
-本项目 fork 自 [yonggekkk/sing-box-yg](https://github.com/yonggekkk/sing-box-yg)，在其一键脚本基础上按个人多机管理习惯深度改造（固定端口模板、HTTPS 订阅+二维码、分享链接、中转多出口、Alpine 支持等）。感谢原作者 yonggekkk 的开源工作。
-
-协议：GPLv3，与上游一致，见 [LICENSE](LICENSE)。
+GPL-3.0，见 LICENSE。
