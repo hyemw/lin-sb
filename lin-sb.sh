@@ -63,7 +63,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          if [ "$tc" != 0 ]; then
            case "$tc" in 2) t=google;; *) t=standard;; esac
            curd=""; [ -f "$ROOT/state.env" ] && curd=$(grep '^DOMAIN=' "$ROOT/state.env" | cut -d= -f2 || true)
-           read -erp "域名 [${curd:-例: rb.hyggnas.ccwu.cc}]（0 返回）: " d; d=${d:-$curd}
+           read -erp "域名 [${curd:-例: rb.example.ccwu.cc}]（0 返回）: " d; d=${d:-$curd}
            [ "$d" != 0 ] && [ -n "$d" ] && bash "$0" --template "$t" --domain "$d"
          fi;;
       2) echo "节点服务: $(systemctl is-active lin-sb 2>/dev/null)  订阅服务: $(systemctl is-active lin-sb-sub 2>/dev/null)"
@@ -95,7 +95,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          echo "  2. 回到本机选 8，输入出口 IP，再把那条链接整条粘贴进来"
          echo "  3. 脚本自动解析存好，以后只需输入出口 IP"
          echo "  4. 生成的中转节点在本机 8444 端口，sb 选 3 查看，名字带 Relay-US"
-         read -erp "出口 IP (例: 35.212.239.243，0 返回): " eip
+         read -erp "出口 IP (例: 203.0.113.10，0 返回): " eip
          if [ "$eip" != 0 ] && [ -n "$eip" ]; then
          mkdir -p "$ROOT"
          rf=$(grep -l "EXIT_IP=$eip" "$ROOT"/relay-*.env 2>/dev/null | head -1 || true)
@@ -126,7 +126,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       9) echo "Argo 隧道: 1) 临时隧道(trycloudflare，重启换域名)  2) 固定隧道(自己域名，永久不变)  0) 返回"
          read -erp "选择 [1]: " ac; ac=${ac:-1}
          if [ "$ac" = 2 ]; then
-           read -erp "固定隧道域名 (例: argo.hyggnas.ccwu.cc，0 返回): " ah
+           read -erp "固定隧道域名 (例: argo.example.ccwu.cc，0 返回): " ah
            if [ "$ah" != 0 ] && [ -n "$ah" ]; then
              read -ersp "隧道 Token (Cloudflare Zero Trust 里建隧道后复制): " at; echo
              [ -n "$at" ] && bash "$0" --argo-fixed "$ah" "$at"
@@ -308,7 +308,7 @@ if [ -t 0 ]; then
     echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
     read -erp "选模板 [1]: " tc; case "$tc" in 2) TEMPLATE=google;; *) TEMPLATE=standard;; esac
   fi
-  [ -n "$DOMAIN" ] || read -erp "域名 (例: rb.hyggnas.ccwu.cc): " DOMAIN
+  [ -n "$DOMAIN" ] || read -erp "域名 (例: rb.example.ccwu.cc): " DOMAIN
   if [ -z "$NAME" ]; then
     # 建议名: 按域名前缀映射已知机器，未知则用主机名
     case "${DOMAIN%%.*}" in
