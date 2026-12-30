@@ -33,8 +33,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-log() { echo "[lin-sb] $*"; }
+log() { [ "${LIN_SB_QUIET:-0}" = 1 ] || echo "[lin-sb] $*"; }
 
+show_qr() { # $1=链接
+  command -v qrencode >/dev/null 2>&1 || { apt-get install -y qrencode >/dev/null 2>&1 || apk add libqrencode-tools >/dev/null 2>&1 || true; }
+  qrencode -t ANSIUTF8 -m 2 "$1" 2>/dev/null || echo "二维码生成失败（缺 qrencode）"
+}
 # ---------- 交互菜单（无参数时进入；一键是默认路径，选择权保留） ----------
 if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
   while true; do
@@ -48,40 +52,58 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
     printf "  %s  %s  %b\n" "$mname" "$mdom" "$mstat"
     printf "${C}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${N}\n"
     printf " ${C}[安装]${N}  ${Y}1${N}) 一键安装\n"
-    printf " ${C}[使用]${N}  ${Y}2${N}) 状态  ${Y}3${N}) 节点链接  ${Y}7${N}) 订阅链接  ${Y}10${N}) 分享链接\n"
+    printf " ${C}[使用]${N}  ${Y}2${N}) 状态  ${Y}3${N}) 节点与订阅链接  ${Y}10${N}) 分享链接\n"
     printf " ${C}[扩展]${N}  ${Y}8${N}) 中转  ${Y}9${N}) Argo隧道\n"
     printf " ${C}[维护]${N}  ${R}4${N}) 轮换凭据  ${Y}5${N}) 更新核心  ${R}6${N}) 卸载  ${Y}0${N}) 退出\n"
     printf "${C}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${N}\n"
-    read -rp "选择: " choice
+    read -erp "选择: " choice
     case "$choice" in
-      1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
-         read -rp "选模板 [1]: " tc; case "$tc" in 2) t=google;; *) t=standard;; esac
-         read -rp "域名 (例: rb.hyggnas.ccwu.cc): " d
-         bash "$0" --template "$t" --domain "$d";;
+      1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)  0) 返回"
+         read -erp "选模板 [1]: " tc
+         if [ "$tc" != 0 ]; then
+           case "$tc" in 2) t=google;; *) t=standard;; esac
+           curd=""; [ -f "$ROOT/state.env" ] && curd=$(grep '^DOMAIN=' "$ROOT/state.env" | cut -d= -f2)
+           read -erp "域名 [${curd:-例: rb.hyggnas.ccwu.cc}]（0 返回）: " d; d=${d:-$curd}
+           [ "$d" != 0 ] && [ -n "$d" ] && bash "$0" --template "$t" --domain "$d"
+         fi;;
       2) echo "节点服务: $(systemctl is-active lin-sb 2>/dev/null)  订阅服务: $(systemctl is-active lin-sb-sub 2>/dev/null)"
          ss -tlnp 2>/dev/null | grep -E ':(443|8443|2053|29897) ' | awk '{print "监听 TCP " $4}'
          ss -ulnp 2>/dev/null | grep -E ':(443|8443) ' | awk '{print "监听 UDP " $4}'
          /usr/local/bin/sing-box version 2>/dev/null | head -1;;
-      3) cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接";;
-      4) read -rp "模板: " t; read -rp "域名: " d; read -rp "机器名: " n
-         bash "$0" --template "$t" --domain "$d" --name "$n" --rotate;;
+      3) echo "── 节点链接 ──"
+         cat "$ROOT/links.txt" 2>/dev/null || echo "暂无链接"
+         echo "── HTTPS 订阅链接 ──"
+         if [ -f "$ROOT/state.env" ] && [ -f "$ROOT/creds.env" ]; then
+           . "$ROOT/state.env"; . "$ROOT/creds.env"
+           echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
+           echo "sing-box:     https://$DOMAIN:29897/$SUB_PATH/jhsub.txt"
+           echo "── 订阅链接二维码（手机扫码导入）──"
+           show_qr "https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
+         else echo "暂无订阅，先安装"; fi;;
+      4) if [ -f "$ROOT/state.env" ]; then . "$ROOT/state.env"
+           echo "轮换凭据: $NAME ($DOMAIN)，旧链接立即失效"
+           read -erp "确认轮换? 1) 确认  0) 返回 [0]: " rc
+           [ "$rc" = 1 ] && bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME" --rotate
+         else echo "暂无安装"; fi;;
       5) echo "当前核心: $(/usr/local/bin/sing-box version 2>/dev/null | head -1)"
          echo "更新方法: 重新下载最新 lin-sb.sh 后选 1 重装，凭据和证书自动保留";;
-      6) bash "$0" --uninstall;;
+      6) read -erp "确认卸载? 1) 确认  0) 返回 [0]: " uc
+         [ "$uc" = 1 ] && bash "$0" --uninstall;;
       8) echo "添加中转出口（本机作中转，美国 VPS 作最后出口）"
          echo "操作说明:"
          echo "  1. 先在出口机(美国VPS)装好本脚本，输 sb 选 3，复制第一条 vless:// Reality 链接"
          echo "  2. 回到本机选 8，输入出口 IP，再把那条链接整条粘贴进来"
          echo "  3. 脚本自动解析存好，以后只需输入出口 IP"
          echo "  4. 生成的中转节点在本机 8444 端口，sb 选 3 查看，名字带 Relay-US"
-         read -rp "出口 IP (例: 35.212.239.243): " eip
+         read -erp "出口 IP (例: 35.212.239.243，0 返回): " eip
+         if [ "$eip" != 0 ] && [ -n "$eip" ]; then
          mkdir -p "$ROOT"
          rf=$(grep -l "EXIT_IP=$eip" "$ROOT"/relay-*.env 2>/dev/null | head -1)
          if [ -n "$rf" ]; then
            echo "该出口参数已存，直接启用"
          else
            echo "首次添加该出口，把出口机器的 Reality 节点链接整条粘贴进来（sb 菜单 3 里第一条）:"
-           read -rp "vless://... : " link
+           read -erp "vless://... : " link
            eu=$(echo "$link" | sed -E 's|vless://([^@]+)@.*|\1|')
            ed=$(echo "$link" | sed -E 's|vless://[^@]+@([^:]+):.*|\1|')
            ep=$(echo "$link" | sed -E 's|vless://[^@]+@[^:]+:([0-9]+).*|\1|')
@@ -98,32 +120,39 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
            echo "出口参数已解析保存: $ed:$ep"
          fi
          . "$ROOT/state.env"
-         bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME";;
-      9) echo "Argo 隧道: 1) 临时隧道(trycloudflare，重启换域名)  2) 固定隧道(自己域名，永久不变)"
-         read -rp "选择 [1]: " ac
+         LIN_SB_QUIET=1 bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
+         echo "中转已添加，sb 选 3 查看节点"
+         fi;;
+      9) echo "Argo 隧道: 1) 临时隧道(trycloudflare，重启换域名)  2) 固定隧道(自己域名，永久不变)  0) 返回"
+         read -erp "选择 [1]: " ac; ac=${ac:-1}
          if [ "$ac" = 2 ]; then
-           read -rp "固定隧道域名 (例: argo.hyggnas.ccwu.cc): " ah
-           read -rsp "隧道 Token (Cloudflare Zero Trust 里建隧道后复制): " at; echo
-           bash "$0" --argo-fixed "$ah" "$at"
-         else bash "$0" --argo; fi;;
-      7) if [ -f "$ROOT/state.env" ] && [ -f "$ROOT/creds.env" ]; then
-           . "$ROOT/state.env"; . "$ROOT/creds.env"
-           echo "Clash/Mihomo: https://$DOMAIN:29897/$SUB_PATH/clmi.yaml"
-           echo "sing-box:     https://$DOMAIN:29897/$SUB_PATH/jhsub.txt"
-         else echo "暂无订阅，先安装"; fi;;
-      10) echo "分享链接（访客独立凭据，只含本机直连节点，不含中转/Argo；删掉即吊销）"
-         echo "1) 新建分享  2) 查看已有分享  3) 删除分享"
-         read -rp "选择 [1]: " gc
+           read -erp "固定隧道域名 (例: argo.hyggnas.ccwu.cc，0 返回): " ah
+           if [ "$ah" != 0 ] && [ -n "$ah" ]; then
+             read -ersp "隧道 Token (Cloudflare Zero Trust 里建隧道后复制): " at; echo
+             [ -n "$at" ] && bash "$0" --argo-fixed "$ah" "$at"
+           fi
+         elif [ "$ac" = 1 ]; then bash "$0" --argo; fi;;
+      10) while true; do
+         echo "分享链接（访客独立凭据，只含本机直连节点，不含中转/Argo；删掉即吊销）"
+         echo "1) 新建分享  2) 查看已有分享  3) 删除分享  0) 返回主菜单"
+         read -erp "选择 [1]: " gc; gc=${gc:-1}
          case "$gc" in
+           0) break;;
            2) ls "$ROOT"/guest-*.env >/dev/null 2>&1 || echo "暂无分享"
               for gf in "$ROOT"/guest-*.env; do [ -f "$gf" ] || continue; . "$gf"; . "$ROOT/state.env"
-                echo "分享 [$GUEST_NAME]: https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"; done;;
-           3) read -rp "要删除的分享名: " gn
-              if [ -f "$ROOT/guest-$gn.env" ]; then . "$ROOT/guest-$gn.env"; rm -f "$ROOT/guest-$gn.env"; rm -rf "$ROOT/sub/$GUEST_PATH"
-                . "$ROOT/state.env"; bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
+                echo "分享 [$GUEST_NAME]: https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"
+                show_qr "https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"; done;;
+           3) echo "已有分享:"
+              i=0; for gf in "$ROOT"/guest-*.env; do [ -f "$gf" ] || continue; i=$((i+1)); . "$gf"; echo "  $i) $GUEST_NAME"; done
+              if [ "$i" = 0 ]; then echo "暂无分享"; continue; fi
+              read -erp "输入要删除的编号（0 返回）: " num
+              i=0; gn=""; for gf in "$ROOT"/guest-*.env; do [ -f "$gf" ] || continue; i=$((i+1)); if [ "$i" = "$num" ]; then . "$gf"; gn="$GUEST_NAME"; fi; done
+              if [ -n "$gn" ] && [ -f "$ROOT/guest-$gn.env" ]; then . "$ROOT/guest-$gn.env"; rm -f "$ROOT/guest-$gn.env"; rm -rf "$ROOT/sub/$GUEST_PATH"
+                . "$ROOT/state.env"; LIN_SB_QUIET=1 bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
                 echo "分享 [$gn] 已删除，对方链接立即失效"
-              else echo "没有这个分享"; fi;;
-           *) read -rp "分享名 (例: friend1，只用字母数字): " gn
+              else echo "编号不对"; fi;;
+           *) read -erp "分享名 (例: friend1，只用字母数字，0 返回): " gn
+              if [ "$gn" = 0 ]; then continue; fi
               gn=$(echo "$gn" | tr -cd 'A-Za-z0-9_-'); [ -n "$gn" ] || gn=guest1
               if [ -f "$ROOT/guest-$gn.env" ]; then echo "分享名已存在，换一个"; continue; fi
               umask 077
@@ -132,16 +161,19 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
                 "$(openssl rand -base64 18 | tr -d '/+=')" "$(openssl rand -base64 18 | tr -d '/+=')" \
                 "$(openssl rand -base64 18 | tr -d '/+=')" "$(openssl rand -hex 8)" > "$ROOT/guest-$gn.env"
               chmod 600 "$ROOT/guest-$gn.env"
-              . "$ROOT/state.env"; bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
+              . "$ROOT/state.env"; LIN_SB_QUIET=1 bash "$0" --template "$TEMPLATE" --domain "$DOMAIN" --name "$NAME"
               . "$ROOT/guest-$gn.env"
               echo "分享链接 [$gn]（发给对方即可）:"
               echo "  Clash/Mihomo: https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml"
-              echo "  sing-box:     https://$DOMAIN:29897/$GUEST_PATH/jhsub.txt";;
-         esac;;
+              echo "  sing-box:     https://$DOMAIN:29897/$GUEST_PATH/jhsub.txt"
+              echo "── 分享二维码（对方扫码导入）──"
+              show_qr "https://$DOMAIN:29897/$GUEST_PATH/clmi.yaml";;
+         esac
+         done;;
       0) exit 0;;
       *) echo "无效选择";;
     esac
-    read -rp "按回车返回菜单..." _
+    read -erp "按回车返回菜单..." _
   done
 fi
 run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $*"; else "$@"; fi; }
@@ -274,9 +306,9 @@ fi
 if [ -t 0 ]; then
   if [ -z "$TEMPLATE" ]; then
     echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
-    read -rp "选模板 [1]: " tc; case "$tc" in 2) TEMPLATE=google;; *) TEMPLATE=standard;; esac
+    read -erp "选模板 [1]: " tc; case "$tc" in 2) TEMPLATE=google;; *) TEMPLATE=standard;; esac
   fi
-  [ -n "$DOMAIN" ] || read -rp "域名 (例: rb.hyggnas.ccwu.cc): " DOMAIN
+  [ -n "$DOMAIN" ] || read -erp "域名 (例: rb.hyggnas.ccwu.cc): " DOMAIN
   if [ -z "$NAME" ]; then
     # 建议名: 按域名前缀映射已知机器，未知则用主机名
     case "${DOMAIN%%.*}" in
@@ -284,7 +316,7 @@ if [ -t 0 ]; then
       sb) SUGGEST=US-Aliyun-01;; g) SUGGEST=US-Google-Exit-01;; g2) SUGGEST=US-Google-Node-02;;
       *) SUGGEST=$(hostname | tr 'a-z' 'A-Z');;
     esac
-    read -rp "机器名 [建议: $SUGGEST，直接回车采用]: " NAME
+    read -erp "机器名 [建议: $SUGGEST，直接回车采用]: " NAME
     NAME=${NAME:-$SUGGEST}
   fi
 fi
@@ -603,6 +635,7 @@ gen_cert() {
 
 # ---------- Cloudflare 配合提醒（域名解析是部署前提） ----------
 cf_remind() {
+  [ "${LIN_SB_QUIET:-0}" = 1 ] && return
   local pub_ip resolved
   pub_ip=$(curl -s4m5 icanhazip.com || echo "未知")
   resolved=$(getent hosts "$DOMAIN" | awk '{print $1}' | head -1)
@@ -616,7 +649,7 @@ cf_remind() {
   echo "提醒: 域名还没解析到本机，这样装完证书签不下、节点指不到机器。"
   echo "请在 Cloudflare 给 $DOMAIN 建 A 记录 -> $pub_ip，代理状态选灰云(仅DNS)。"
   if [ -t 0 ]; then
-    read -rsp "贴 Cloudflare API token 可自动建记录（直接回车跳过，手动建）: " CF_Token; echo
+    read -ersp "贴 Cloudflare API token 可自动建记录（直接回车跳过，手动建）: " CF_Token; echo
     if [ -n "${CF_Token:-}" ]; then
       local zone="${DOMAIN#*.}" zid
       zid=$(curl -s -H "Authorization: Bearer $CF_Token" "https://api.cloudflare.com/client/v4/zones?name=$zone" \
@@ -628,7 +661,7 @@ cf_remind() {
           | grep -q '"success":true' && log "A 记录已建（灰云），等解析生效" || log "建记录失败，请手动建"
       else log "找不到域名区 $zone，请手动建记录"; fi
     fi
-    read -rp "解析建好后回车继续（Ctrl+C 退出）: " _
+    read -erp "解析建好后回车继续（Ctrl+C 退出）: " _
   fi
 }
 
