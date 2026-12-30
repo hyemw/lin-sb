@@ -63,7 +63,8 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          echo "  4. 生成的中转节点在本机 8444 端口，sb 选 3 查看，名字带 Relay-US"
          read -rp "出口 IP (例: 35.212.239.243): " eip
          mkdir -p "$ROOT"
-         if [ -f "$ROOT/relay.env" ] && grep -q "EXIT_IP=$eip" "$ROOT/relay.env"; then
+         rf=$(grep -l "EXIT_IP=$eip" "$ROOT"/relay-*.env 2>/dev/null | head -1)
+         if [ -n "$rf" ]; then
            echo "该出口参数已存，直接启用"
          else
            echo "首次添加该出口，把出口机器的 Reality 节点链接整条粘贴进来（sb 菜单 3 里第一条）:"
@@ -75,9 +76,12 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
            es=$(echo "$link" | sed -nE 's|.*[?&]sid=([^&]+).*|\1|p')
            en=$(echo "$link" | sed -nE 's|.*[?&]sni=([^&]+).*|\1|p'); en=${en:-www.microsoft.com}
            if [ -z "$eu" ] || [ -z "$ek" ]; then echo "链接解析失败，检查粘贴是否完整"; continue; fi
-           printf 'EXIT_IP=%s\nEXIT_DOMAIN=%s\nEXIT_PORT=%s\nEXIT_UUID=%s\nEXIT_PUB=%s\nEXIT_SID=%s\nEXIT_SNI=%s\n' \
-             "$eip" "$ed" "$ep" "$eu" "$ek" "$es" "$en" > "$ROOT/relay.env"
-           chmod 600 "$ROOT/relay.env"
+           n=1; while [ -f "$ROOT/relay-$n.env" ]; do n=$((n+1)); done
+           rport=$((8443+n))
+           printf 'EXIT_IP=%s\nEXIT_DOMAIN=%s\nEXIT_PORT=%s\nEXIT_UUID=%s\nEXIT_PUB=%s\nEXIT_SID=%s\nEXIT_SNI=%s\nRELAY_PORT=%s\nRELAY_IDX=%s\n' \
+             "$eip" "$ed" "$ep" "$eu" "$ek" "$es" "$en" "$rport" "$n" > "$ROOT/relay-$n.env"
+           chmod 600 "$ROOT/relay-$n.env"
+           echo "中转节点端口: $rport"
            echo "出口参数已解析保存: $ed:$ep"
          fi
          . "$ROOT/state.env"
@@ -282,14 +286,15 @@ gen_config() {
     argo_note="standard 模板含 VMess-WS，Argo 隧道单独由 cloudflared 出站接入"
   fi
   local relay_in="" relay_out="" relay_route=""
-  if [ -f "$ROOT/relay.env" ]; then
-    # shellcheck disable=SC1091
-    . "$ROOT/relay.env"
-    relay_in=",{\"type\":\"vless\",\"tag\":\"relay-in\",\"listen\":\"::\",\"listen_port\":8444,\"users\":[{\"uuid\":\"$UUID\",\"flow\":\"xtls-rprx-vision\"}],\"tls\":{\"enabled\":true,\"server_name\":\"www.microsoft.com\",\"reality\":{\"enabled\":true,\"handshake\":{\"server\":\"www.microsoft.com\",\"server_port\":443},\"private_key\":\"$REALITY_PRIV\",\"short_id\":[\"$SHORT_ID\"]}}}"
-    relay_out=",{\"type\":\"vless\",\"tag\":\"relay-out\",\"server\":\"$EXIT_DOMAIN\",\"server_port\":$EXIT_PORT,\"uuid\":\"$EXIT_UUID\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"$EXIT_SNI\",\"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"},\"reality\":{\"enabled\":true,\"public_key\":\"$EXIT_PUB\",\"short_id\":\"$EXIT_SID\"}}}"
-    relay_route="{\"inbound\":[\"relay-in\"],\"outbound\":\"relay-out\"},"
-    log "中转已启用: 本机:8444 -> $EXIT_DOMAIN:$EXIT_PORT"
-  fi
+  for rf in "$ROOT"/relay-*.env; do
+    [ -f "$rf" ] || continue
+    # shellcheck disable=SC1090
+    . "$rf"
+    relay_in="$relay_in,{\"type\":\"vless\",\"tag\":\"relay-in-$RELAY_IDX\",\"listen\":\"::\",\"listen_port\":$RELAY_PORT,\"users\":[{\"uuid\":\"$UUID\",\"flow\":\"xtls-rprx-vision\"}],\"tls\":{\"enabled\":true,\"server_name\":\"www.microsoft.com\",\"reality\":{\"enabled\":true,\"handshake\":{\"server\":\"www.microsoft.com\",\"server_port\":443},\"private_key\":\"$REALITY_PRIV\",\"short_id\":[\"$SHORT_ID\"]}}}"
+    relay_out="$relay_out,{\"type\":\"vless\",\"tag\":\"relay-out-$RELAY_IDX\",\"server\":\"$EXIT_DOMAIN\",\"server_port\":$EXIT_PORT,\"uuid\":\"$EXIT_UUID\",\"flow\":\"xtls-rprx-vision\",\"tls\":{\"enabled\":true,\"server_name\":\"$EXIT_SNI\",\"utls\":{\"enabled\":true,\"fingerprint\":\"chrome\"},\"reality\":{\"enabled\":true,\"public_key\":\"$EXIT_PUB\",\"short_id\":\"$EXIT_SID\"}}}"
+    relay_route="$relay_route{\"inbound\":[\"relay-in-$RELAY_IDX\"],\"outbound\":\"relay-out-$RELAY_IDX\"},"
+    log "中转$RELAY_IDX 已启用: 本机:$RELAY_PORT -> $EXIT_DOMAIN:$EXIT_PORT"
+  done
   cat > "$ROOT/config.json" <<EOF
 {
   "log": {"level": "info", "timestamp": true},
@@ -330,7 +335,7 @@ EOF
 # ---------- 防火墙（只加模板端口，不清规则） ----------
 firewall() {
   local rules=(
-    "-p tcp --dport $P_REALITY" "-p tcp --dport $P_ANYTLS" "-p tcp --dport $P_VMESS" "-p tcp --dport 8444"
+    "-p tcp --dport $P_REALITY" "-p tcp --dport $P_ANYTLS" "-p tcp --dport $P_VMESS" "-p tcp --dport 8444" "-p tcp --dport 8445"
     "-p tcp --dport $P_SUB" "-p udp --dport $P_HY2" "-p udp --dport $P_TUIC"
     "-p udp --dport $HOP_HY2" "-p udp --dport $HOP_TUIC"
   )
@@ -392,9 +397,11 @@ EOF
     local vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMessWS\",\"add\":\"$DOMAIN\",\"port\":\"$P_VMESS\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$DOMAIN\",\"path\":\"/ws\",\"tls\":\"\"}"
     echo "vmess://$(echo -n "$vmess_json" | base64 -w0)" >> "$ROOT/links.txt"
   fi
-  if [ -f "$ROOT/relay.env" ]; then
-    echo "vless://$UUID@$DOMAIN:8444?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Relay-US" >> "$ROOT/links.txt"
-  fi
+  for rf in "$ROOT"/relay-*.env; do
+    [ -f "$rf" ] || continue
+    . "$rf"
+    echo "vless://$UUID@$DOMAIN:$RELAY_PORT?encryption=none&flow=xtls-rprx-vision&security=reality&sni=www.microsoft.com&fp=chrome&pbk=$REALITY_PUB&sid=$SHORT_ID&type=tcp#$NAME-Relay-US$RELAY_IDX" >> "$ROOT/links.txt"
+  done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
     vmess_json="{\"v\":\"2\",\"ps\":\"$NAME-VMess-Argo\",\"add\":\"$ARGO_DOMAIN\",\"port\":\"443\",\"id\":\"$UUID\",\"aid\":\"0\",\"scy\":\"auto\",\"net\":\"ws\",\"type\":\"none\",\"host\":\"$ARGO_DOMAIN\",\"path\":\"/ws\",\"tls\":\"tls\",\"sni\":\"$ARGO_DOMAIN\"}"
@@ -427,9 +434,11 @@ EOF
   if [ "$TEMPLATE" = standard ]; then
     echo "  - {name: \"$NAME-VMessWS\", type: vmess, server: $DOMAIN, port: $P_VMESS, uuid: $UUID, alterId: 0, cipher: auto, network: ws, ws-opts: {path: /ws}}" >> "$dir/clmi.yaml"
   fi
-  if [ -f "$ROOT/relay.env" ]; then
-    echo "  - {name: \"$NAME-Relay-US\", type: vless, server: $DOMAIN, port: 8444, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
-  fi
+  for rf in "$ROOT"/relay-*.env; do
+    [ -f "$rf" ] || continue
+    . "$rf"
+    echo "  - {name: \"$NAME-Relay-US$RELAY_IDX\", type: vless, server: $DOMAIN, port: $RELAY_PORT, uuid: $UUID, network: tcp, tls: true, udp: true, flow: xtls-rprx-vision, servername: www.microsoft.com, client-fingerprint: chrome, reality-opts: {public-key: $REALITY_PUB, short-id: \"$SHORT_ID\"}}" >> "$dir/clmi.yaml"
+  done
   if [ -f "$ROOT/argo.env" ]; then
     . "$ROOT/argo.env"
     echo "  - {name: \"$NAME-VMess-Argo\", type: vmess, server: $ARGO_DOMAIN, port: 443, uuid: $UUID, alterId: 0, cipher: auto, network: ws, tls: true, servername: $ARGO_DOMAIN, ws-opts: {path: /ws, headers: {Host: $ARGO_DOMAIN}}}" >> "$dir/clmi.yaml"
