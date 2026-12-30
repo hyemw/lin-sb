@@ -62,7 +62,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          read -erp "选模板 [1]: " tc
          if [ "$tc" != 0 ]; then
            case "$tc" in 2) t=google;; *) t=standard;; esac
-           curd=""; [ -f "$ROOT/state.env" ] && curd=$(grep '^DOMAIN=' "$ROOT/state.env" | cut -d= -f2)
+           curd=""; [ -f "$ROOT/state.env" ] && curd=$(grep '^DOMAIN=' "$ROOT/state.env" | cut -d= -f2 || true)
            read -erp "域名 [${curd:-例: rb.hyggnas.ccwu.cc}]（0 返回）: " d; d=${d:-$curd}
            [ "$d" != 0 ] && [ -n "$d" ] && bash "$0" --template "$t" --domain "$d"
          fi;;
@@ -98,7 +98,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
          read -erp "出口 IP (例: 35.212.239.243，0 返回): " eip
          if [ "$eip" != 0 ] && [ -n "$eip" ]; then
          mkdir -p "$ROOT"
-         rf=$(grep -l "EXIT_IP=$eip" "$ROOT"/relay-*.env 2>/dev/null | head -1)
+         rf=$(grep -l "EXIT_IP=$eip" "$ROOT"/relay-*.env 2>/dev/null | head -1 || true)
          if [ -n "$rf" ]; then
            echo "该出口参数已存，直接启用"
          else
