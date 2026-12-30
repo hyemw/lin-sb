@@ -611,7 +611,7 @@ gen_cert() {
   if cert_is_real; then log "证书已就位，复用"; return; fi
   if [ -f "$ROOT/cert.pem" ]; then log "现有证书为自签，尝试换正规证书"; fi
   local cand
-  for cand in "$HOME/.acme.sh/${DOMAIN}_ecc" "/root/.acme.sh/${DOMAIN}_ecc" "$HOME/.acme.sh/$DOMAIN" "/root/ygkkkca"; do
+  for cand in "$HOME/.acme.sh/${DOMAIN}_ecc" "/root/.acme.sh/${DOMAIN}_ecc" "$HOME/.acme.sh/$DOMAIN"; do
     if [ -f "$cand/fullchain.cer" ] && [ -f "$cand/$DOMAIN.key" ]; then
       run cp "$cand/fullchain.cer" "$ROOT/cert.pem"; run cp "$cand/$DOMAIN.key" "$ROOT/key.pem"
       log "复用已有证书: $cand"; return
