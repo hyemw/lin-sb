@@ -328,7 +328,7 @@ case "$TEMPLATE" in google|standard) ;; *) echo "--template 必须是 google 或
 P_REALITY=${LIN_SB_P_REALITY:-443} P_ANYTLS=8443 P_VMESS=2053 P_HY2=443 P_TUIC=8443 P_SUB=29897
 HOP_HY2="20000:20999" HOP_TUIC="21000:21999"   # iptables 区间语法用冒号
 
-case "$NAME" in JP*) FLAG="🇯🇵";; HK*) FLAG="🇭🇰";; US*) FLAG="🇺🇸";; SG*) FLAG="🇸🇬";; *) FLAG="🌍";; esac
+case "$(echo "$NAME" | tr 'a-z' 'A-Z')" in JP*|JAPAN*) FLAG="🇯🇵";; HK*|HONGKONG*|HONG-KONG*) FLAG="🇭🇰";; US*|USA*|AMERICA*) FLAG="🇺🇸";; SG*|SINGAPORE*) FLAG="🇸🇬";; DE*|GERMANY*|GERMAN*) FLAG="🇩🇪";; GB*|UK*|LONDON*) FLAG="🇬🇧";; FR*|FRANCE*|PARIS*) FLAG="🇫🇷";; NL*|NETHERLANDS*|AMSTERDAM*) FLAG="🇳🇱";; KR*|KOREA*|SEOUL*) FLAG="🇰🇷";; TW*|TAIWAN*) FLAG="🇹🇼";; AU*|AUSTRALIA*|SYDNEY*) FLAG="🇦🇺";; CA*|CANADA*) FLAG="🇨🇦";; IN*|INDIA*) FLAG="🇮🇳";; *) FLAG="🌍";; esac
 log "模板=$TEMPLATE 域名=$DOMAIN 机器=$NAME 版本=$SB_VERSION dry_run=$DRY_RUN"
 log "将放行端口: 443/tcp 8443/tcp 2053/tcp 29897/tcp 443/udp 8443/udp $HOP_HY2/udp $HOP_TUIC/udp"
 
