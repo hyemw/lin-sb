@@ -623,7 +623,10 @@ gen_cert() {
   done
   if [ -n "${CF_Token:-}" ] && [ "$DRY_RUN" = 0 ]; then
     log "用 Cloudflare DNS-01 签发证书: $DOMAIN"
-    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
+    export CF_Token
+    CF_Zone_ID=$(curl -s -H "Authorization: Bearer $CF_Token" "https://api.cloudflare.com/client/v4/zones?name=${DOMAIN#*.}" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+    export CF_Zone_ID
+    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=admin@example.com
     "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
@@ -635,14 +638,30 @@ gen_cert() {
   if [ "$DRY_RUN" = 0 ]; then
     # HTTP-01: 域名已解析到本机且 80 空闲时自动签正规证书，无需 token
     log "尝试 HTTP 验证签发证书: $DOMAIN"
-    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
+    [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=admin@example.com
     "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
            --reloadcmd "$CERT_RELOAD" || true
     # 成败只看证书文件本身，不看 reload 退出码（首次安装服务未建，reload 必然失败）
     if cert_is_real; then log "证书签发完成（HTTP 验证），自动续期已挂"; return; fi
-    log "HTTP 签发失败（域名未解析到本机或 80 被占），降级自签"
+    log "HTTP 签发失败（域名未解析到本机、80 被封或被占）"
+    # 80 被封的退路: 贴 CF token 走 DNS-01，不依赖 80 端口
+    if [ -z "${CF_Token:-}" ] && [ -t 0 ]; then
+      read -ersp "贴 Cloudflare API token 走 DNS 验证签证书（80 被封时用，直接回车降级自签）: " CF_Token; echo
+    fi
+    if [ -n "${CF_Token:-}" ]; then
+      export CF_Token
+      CF_Zone_ID=$(curl -s -H "Authorization: Bearer $CF_Token" "https://api.cloudflare.com/client/v4/zones?name=${DOMAIN#*.}" | grep -o '"id":"[^"]*"' | head -1 | cut -d'"' -f4 || true)
+      export CF_Zone_ID
+      log "用 Cloudflare DNS-01 签发证书: $DOMAIN"
+      "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-384 \
+        && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
+             --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
+             --reloadcmd "$CERT_RELOAD" || true
+      if cert_is_real; then log "证书签发完成（DNS 验证），自动续期已挂"; return; fi
+      log "DNS 签发也失败，降级自签"
+    fi
   fi
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 无证书则 HTTP签发/自签兜底"; return; fi
   openssl req -x509 -newkey rsa:2048 -keyout "$ROOT/key.pem" -out "$ROOT/cert.pem" \
