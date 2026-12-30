@@ -591,9 +591,25 @@ PYEOF
 }
 
 # ---------- 证书自动处理（通用: 已有证书复用 -> acme签发 -> 自签兜底） ----------
+# 正规证书判定: 能解析且 issuer != subject（自签证书不算，允许重跑时自动换正规）
+cert_is_real() {
+  [ -f "$ROOT/cert.pem" ] && [ -f "$ROOT/key.pem" ] || return 1
+  local subj iss
+  subj=$(openssl x509 -in "$ROOT/cert.pem" -noout -subject 2>/dev/null) || return 1
+  iss=$(openssl x509 -in "$ROOT/cert.pem" -noout -issuer 2>/dev/null) || return 1
+  [ "${subj#subject=}" != "${iss#issuer=}" ] || return 1
+  # 证书与私钥必须配对
+  local cp kp
+  cp=$(openssl x509 -in "$ROOT/cert.pem" -noout -pubkey 2>/dev/null) || return 1
+  kp=$(openssl pkey -in "$ROOT/key.pem" -pubout 2>/dev/null) || return 1
+  [ -n "$cp" ] && [ "$cp" = "$kp" ]
+}
+# reload 命令: 首次安装时服务还不存在，重启失败不能拖累签发判定；续期时服务在则正常重启
+CERT_RELOAD='for s in lin-sb lin-sb-sub; do systemctl restart $s 2>/dev/null || true; done'
 gen_cert() {
   run mkdir -p "$ROOT"
-  if [ -f "$ROOT/cert.pem" ] && [ -f "$ROOT/key.pem" ]; then log "证书已就位，复用"; return; fi
+  if cert_is_real; then log "证书已就位，复用"; return; fi
+  if [ -f "$ROOT/cert.pem" ]; then log "现有证书为自签，尝试换正规证书"; fi
   local cand
   for cand in "$HOME/.acme.sh/${DOMAIN}_ecc" "/root/.acme.sh/${DOMAIN}_ecc" "$HOME/.acme.sh/$DOMAIN" "/root/ygkkkca"; do
     if [ -f "$cand/fullchain.cer" ] && [ -f "$cand/$DOMAIN.key" ]; then
@@ -611,20 +627,21 @@ gen_cert() {
     "$HOME/.acme.sh/acme.sh" --issue --dns dns_cf -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
-           --reloadcmd "systemctl restart lin-sb lin-sb-sub" \
-      && { log "证书签发完成，自动续期已挂"; return; }
+           --reloadcmd "$CERT_RELOAD" || true
+    # 成败只看证书文件本身，不看 reload 退出码（首次安装服务未建，reload 必然失败）
+    if cert_is_real; then log "证书签发完成，自动续期已挂"; return; fi
     log "证书签发失败，降级自签"
   fi
   if [ "$DRY_RUN" = 0 ]; then
     # HTTP-01: 域名已解析到本机且 80 空闲时自动签正规证书，无需 token
     log "尝试 HTTP 验证签发证书: $DOMAIN"
     [ -x "$HOME/.acme.sh/acme.sh" ] || curl -fsSL https://get.acme.sh | sh -s email=jiake@muse.ai
-    if "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-384 \
+    "$HOME/.acme.sh/acme.sh" --issue --standalone -d "$DOMAIN" --keylength ec-384 \
       && "$HOME/.acme.sh/acme.sh" --install-cert -d "$DOMAIN" --ecc \
            --fullchain-file "$ROOT/cert.pem" --key-file "$ROOT/key.pem" \
-           --reloadcmd "systemctl restart lin-sb lin-sb-sub"; then
-      log "证书签发完成（HTTP 验证），自动续期已挂"; return
-    fi
+           --reloadcmd "$CERT_RELOAD" || true
+    # 成败只看证书文件本身，不看 reload 退出码（首次安装服务未建，reload 必然失败）
+    if cert_is_real; then log "证书签发完成（HTTP 验证），自动续期已挂"; return; fi
     log "HTTP 签发失败（域名未解析到本机或 80 被占），降级自签"
   fi
   if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: 无证书则 HTTP签发/自签兜底"; return; fi
