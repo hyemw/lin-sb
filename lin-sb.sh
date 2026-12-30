@@ -141,6 +141,7 @@ if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
       0) exit 0;;
       *) echo "无效选择";;
     esac
+    read -rp "按回车返回菜单..." _
   done
 fi
 run() { if [ "$DRY_RUN" = 1 ]; then echo "DRY-RUN: $*"; else "$@"; fi; }
