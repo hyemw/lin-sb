@@ -38,9 +38,23 @@ log() { echo "[lin-sb] $*"; }
 # ---------- 交互菜单（无参数时进入；一键是默认路径，选择权保留） ----------
 if [ "$ORIG_ARGC" -eq 0 ] && [ -t 0 ]; then
   while true; do
-    echo "=== lin-sb 菜单 ==="
-    echo "1) 一键安装（选模板/域名/机器名）  2) 查看状态  3) 查看节点链接"
-    echo "4) 轮换凭据  5) 更新核心  6) 卸载  7) 查看订阅链接  8) 添加中转出口  9) 开启Argo隧道  10) 分享链接  0) 退出"
+    C="\033[36;1m"; Y="\033[33;1m"; R="\033[31;1m"; G="\033[32;1m"; N="\033[0m"
+    mname="未安装"; mdom=""; mstat="${R}● 未运行${N}"
+    if [ -f "$ROOT/state.env" ]; then . "$ROOT/state.env"; mname="$NAME"; mdom="$DOMAIN"; fi
+    systemctl is-active --quiet lin-sb 2>/dev/null && mstat="${G}● 运行中${N}"
+    rc-service lin-sb status >/dev/null 2>&1 && mstat="${G}● 运行中${N}"
+    clear 2>/dev/null || true
+    printf "${C}╔══════════════════════════════════════╗${N}\n"
+    printf "${C}║${N}  lin-sb  %-26s ${C}║${N}\n" "$mname"
+    printf "${C}║${N}  %-24s %b ${C}║${N}\n" "$mdom" "$mstat"
+    printf "${C}╠══════════════════════════════════════╣${N}\n"
+    printf "${C}║${N} 📦安装  ${Y}1${N}) 一键安装                     ${C}║${N}\n"
+    printf "${C}║${N} 👀使用  ${Y}2${N}) 状态    ${Y}3${N}) 节点链接  ${Y}7${N}) 订阅链接 ${C}║${N}\n"
+    printf "${C}║${N}         ${Y}10${N}) 分享链接                   ${C}║${N}\n"
+    printf "${C}║${N} 🔀扩展  ${Y}8${N}) 中转    ${Y}9${N}) Argo隧道            ${C}║${N}\n"
+    printf "${C}║${N} 🔧维护  ${R}4${N}) 轮换凭据  ${Y}5${N}) 更新核心  ${R}6${N}) 卸载  ${C}║${N}\n"
+    printf "${C}║${N}         ${Y}0${N}) 退出                        ${C}║${N}\n"
+    printf "${C}╚══════════════════════════════════════╝${N}\n"
     read -rp "选择: " choice
     case "$choice" in
       1) echo "模板: 1) standard 非谷歌全套(含VMess+Argo)  2) google 谷歌四件套(无Argo)"
