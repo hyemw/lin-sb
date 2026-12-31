@@ -223,9 +223,9 @@ svc_log() {
 # ---------- 卸载 ----------
 if [ "$UNINSTALL" = 1 ]; then
   log "卸载: 停服务、删 $ROOT 与 $BIN（防火墙规则按记录撤销）"
-  run systemctl disable --now lin-sb lin-sb-sub 2>/dev/null || true
-  run rm -f /etc/systemd/system/lin-sb.service /etc/systemd/system/lin-sb-sub.service
-  run rm -rf "$ROOT" "$BIN"
+  run systemctl disable --now lin-sb lin-sb-sub lin-sb-argo lin-sb-argo-fixed 2>/dev/null || true
+  run rm -f /etc/systemd/system/lin-sb.service /etc/systemd/system/lin-sb-sub.service /etc/systemd/system/lin-sb-argo.service /etc/systemd/system/lin-sb-argo-fixed.service
+  run rm -rf "$ROOT" "$BIN" /usr/local/bin/sb
   run systemctl daemon-reload 2>/dev/null || true
   log "卸载完成"
   exit 0
