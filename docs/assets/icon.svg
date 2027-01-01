@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512" role="img" aria-label="lin-sb 图标">
+  <rect x="16" y="16" width="480" height="480" rx="112" fill="#ffffff" stroke="#e6e8eb" stroke-width="4"/>
+  <!-- terminal prompt: one command -->
+  <path d="M150 168 L252 256 L150 344" fill="none" stroke="#5e6ad2" stroke-width="44" stroke-linecap="round" stroke-linejoin="round"/>
+  <line x1="292" y1="344" x2="386" y2="344" stroke="#111318" stroke-width="44" stroke-linecap="round"/>
+</svg>
