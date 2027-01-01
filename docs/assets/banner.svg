@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="360" viewBox="0 0 1280 360" role="img" aria-label="lin-sb — sing-box 一键部署">
+  <rect width="1280" height="360" fill="#ffffff"/>
+  <rect x="0.5" y="0.5" width="1279" height="359" fill="none" stroke="#e6e8eb"/>
+  <!-- accent rule -->
+  <rect x="72" y="64" width="36" height="4" rx="2" fill="#5e6ad2"/>
+  <text x="72" y="104" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="15" font-weight="600" letter-spacing="3" fill="#62666d">SING-BOX · ONE COMMAND</text>
+  <text x="68" y="188" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="84" font-weight="700" letter-spacing="-2" fill="#111318">lin-sb</text>
+  <text x="72" y="236" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="25" fill="#3c4048">一条命令，装好节点、证书和订阅</text>
+  <text x="72" y="276" font-family="-apple-system, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', sans-serif" font-size="17" fill="#62666d">终端菜单 sb 管理全部功能 · 多机 / 中转 / 分享链接</text>
+
+  <!-- terminal card -->
+  <g>
+    <rect x="760" y="56" width="448" height="248" rx="12" fill="#f6f7f7" stroke="#e6e8eb"/>
+    <circle cx="792" cy="88" r="6" fill="#d8dbe0"/>
+    <circle cx="816" cy="88" r="6" fill="#d8dbe0"/>
+    <circle cx="840" cy="88" r="6" fill="#5e6ad2"/>
+    <text x="868" y="94" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="14" fill="#62666d">vps — sb</text>
+    <line x1="760" y1="112" x2="1208" y2="112" stroke="#e6e8eb"/>
+    <text x="792" y="150" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="17" fill="#111318"><tspan fill="#5e6ad2">$</tspan> sb</text>
+    <text x="792" y="188" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="16" fill="#3c4048">1  安装        2  状态</text>
+    <text x="792" y="220" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="16" fill="#3c4048">3  节点与订阅  4  轮换凭据</text>
+    <text x="792" y="252" font-family="ui-monospace, 'SF Mono', Consolas, monospace" font-size="16" fill="#3c4048">8  中转        10 分享链接</text>
+  </g>
+</svg>
